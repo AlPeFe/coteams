@@ -52,7 +52,7 @@ elif [[ -x "${HOME}/.dotnet/dotnet" ]]; then
   export PATH="${HOME}/.dotnet:${PATH}"
 fi
 
-echo "==> Teams Copilot setup (Linux · .NET C#)"
+echo "==> Coteams setup (Linux · .NET C#)"
 echo "    CrispASR asset : $ASSET"
 echo "    Modelo STT     : $MODEL_FILE"
 echo "    .NET SDK       : ${DOTNET_BIN:-no encontrado (requiere .NET 10 SDK)}"
@@ -61,7 +61,7 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   echo "[dry-run] CrispASR URL: $CRISPASR_URL"
   echo "[dry-run] Model URL   : $MODEL_URL"
   echo "[dry-run] Silero URL  : $SILERO_URL"
-  echo "[dry-run] Build cmd   : ${DOTNET_BIN:-dotnet} publish src/TeamsCopilot/TeamsCopilot.csproj -c Release -o publish"
+  echo "[dry-run] Build cmd   : ${DOTNET_BIN:-dotnet} publish src/Coteams/Coteams.csproj -c Release -o publish"
   exit 0
 fi
 
@@ -104,9 +104,9 @@ if [[ "$SKIP_MODEL" -eq 0 ]]; then
   fi
 fi
 
-# 3) Compilar y publicar TeamsCopilot (.NET C#)
-echo "==> Compilando TeamsCopilot (.NET C#)..."
-"$DOTNET_BIN" publish src/TeamsCopilot/TeamsCopilot.csproj -c Release -o publish
+# 3) Compilar y publicar Coteams (.NET C#)
+echo "==> Compilando Coteams (.NET C#)..."
+"$DOTNET_BIN" publish src/Coteams/Coteams.csproj -c Release -o publish
 
 # 4) Crear .env inicial si no existe
 if [[ ! -f ".env" ]]; then

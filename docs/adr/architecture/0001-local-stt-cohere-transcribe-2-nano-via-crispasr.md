@@ -21,7 +21,7 @@ Usar **Cohere Transcribe 2 Nano** (450M parámetros, Apache 2.0) en formato **GG
 - Cambiar de modelo STT en el futuro (p. ej. Parakeet TDT o Rumble-2-Flash) solo exige sustituir el archivo `.gguf` en `models/`.
 
 ## Archivos afectados
-- `src/TeamsCopilot/Services/SttClient.cs`
-- `src/TeamsCopilot/Audio/VadChunker.cs`
+- `src/Coteams/Services/SttClient.cs`
+- `src/Coteams/Audio/VadChunker.cs`
 - `scripts/setup.ps1`
 - `scripts/setup.sh`

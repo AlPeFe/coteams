@@ -45,7 +45,7 @@ STT_URL="${STT_URL:-http://127.0.0.1:8081}"
 CRISPASR_MODEL_PATH="${CRISPASR_MODEL_PATH:-./models/cohere-transcribe-2-nano-q8_0.gguf}"
 CRISPASR_THREADS="${CRISPASR_THREADS:-4}"
 STT_TRANSCRIPT_MODE="${STT_TRANSCRIPT_MODE:-clean}"
-CRISPASR_LOG="${XDG_RUNTIME_DIR:-/tmp}/teams-copilot-crispasr.log"
+CRISPASR_LOG="${XDG_RUNTIME_DIR:-/tmp}/coteams-crispasr.log"
 
 STT_PID=""
 APP_PID=""
@@ -89,7 +89,7 @@ else
 fi
 
 URL="http://${APP_HOST}:${APP_PORT}"
-echo "==> Arrancando Teams Copilot (.NET C#) en ${URL}"
+echo "==> Arrancando Coteams (.NET C#) en ${URL}"
 
 # Abrir mini ventana en segundo plano cuando el servidor responda
 if [[ "${NO_BROWSER}" != "1" ]]; then
@@ -97,9 +97,11 @@ if [[ "${NO_BROWSER}" != "1" ]]; then
     for _ in $(seq 1 25); do
       if curl -fsS "${URL}/api/status" >/dev/null 2>&1; then
         if command -v chromium >/dev/null 2>&1; then
-          chromium --app="${URL}" --window-size=920,760 >/dev/null 2>&1 &
+          chromium --app="${URL}" --class=coteams --window-size=1120,760 >/dev/null 2>&1 &
         elif command -v google-chrome >/dev/null 2>&1; then
-          google-chrome --app="${URL}" --window-size=920,760 >/dev/null 2>&1 &
+          google-chrome --app="${URL}" --class=coteams --window-size=1120,760 >/dev/null 2>&1 &
+        elif command -v brave-browser >/dev/null 2>&1; then
+          brave-browser --app="${URL}" --class=coteams --window-size=1120,760 >/dev/null 2>&1 &
         elif command -v xdg-open >/dev/null 2>&1; then
           xdg-open "${URL}" >/dev/null 2>&1 &
         fi
@@ -111,12 +113,12 @@ if [[ "${NO_BROWSER}" != "1" ]]; then
 fi
 
 export CRISPASR_AUTO_START=false
-if [[ -x "./publish/TeamsCopilot" ]]; then
-  ./publish/TeamsCopilot serve --host "$APP_HOST" --port "$APP_PORT" &
-elif [[ -f "./publish/TeamsCopilot.dll" ]]; then
-  dotnet ./publish/TeamsCopilot.dll serve --host "$APP_HOST" --port "$APP_PORT" &
+if [[ -x "./publish/Coteams" ]]; then
+  ./publish/Coteams serve --host "$APP_HOST" --port "$APP_PORT" &
+elif [[ -f "./publish/Coteams.dll" ]]; then
+  dotnet ./publish/Coteams.dll serve --host "$APP_HOST" --port "$APP_PORT" &
 else
-  dotnet run --project src/TeamsCopilot/TeamsCopilot.csproj -c Release -- serve --host "$APP_HOST" --port "$APP_PORT" &
+  dotnet run --project src/Coteams/Coteams.csproj -c Release -- serve --host "$APP_HOST" --port "$APP_PORT" &
 fi
 APP_PID=$!
 wait "$APP_PID"

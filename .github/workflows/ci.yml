@@ -38,13 +38,13 @@ jobs:
           dotnet-version: "10.0.x"
 
       - name: Restore dependencies
-        run: dotnet restore TeamsCopilot.sln
+        run: dotnet restore Coteams.sln
 
       - name: Build solution
-        run: dotnet build TeamsCopilot.sln --configuration Release --no-restore -warnaserror
+        run: dotnet build Coteams.sln --configuration Release --no-restore -warnaserror
 
       - name: Run unit and integration tests
-        run: dotnet test TeamsCopilot.sln --configuration Release --no-build --verbosity normal
+        run: dotnet test Coteams.sln --configuration Release --no-build --verbosity normal
 
       - name: Validate Linux setup and start scripts
         if: runner.os == 'Linux'

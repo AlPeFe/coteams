@@ -1,37 +1,37 @@
 <p align="center">
-  <img src="assets/banner.svg" alt="Teams Copilot" width="880" />
+  <img src="assets/banner.svg" alt="Coteams" width="880" />
 </p>
 
-<h1 align="center">Teams Copilot</h1>
+<h1 align="center">Coteams</h1>
 
 <p align="center">
   Local-first .NET 10 meeting copilot for Microsoft Teams with per-process audio capture, on-device speech-to-text, and ADR-grounded feedback.
 </p>
 
 <p align="center">
-  <a href="https://github.com/AlPeFe/teams-copilot/actions/workflows/ci.yml"><img src="https://github.com/AlPeFe/teams-copilot/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/AlPeFe/coteams/actions/workflows/ci.yml"><img src="https://github.com/AlPeFe/coteams/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <img src="https://img.shields.io/badge/.NET-10-512BD4" alt=".NET 10" />
   <img src="https://img.shields.io/badge/Platform-Windows%20%26%20Linux-0A66C2" alt="Windows and Linux" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-1F7A53" alt="License: Apache-2.0" /></a>
   <img src="https://img.shields.io/badge/STT-Cohere%20Transcribe%202%20Nano-24292F" alt="STT: Cohere Transcribe 2 Nano" />
 </p>
 
-## Why Teams Copilot
+## Why Coteams
 
-Most meeting assistants join the call as a visible bot or stream system audio to third-party cloud transcribers. Teams Copilot runs locally on Windows and Linux laptops without a dedicated GPU (tested on AMD Ryzen 5 PRO) inside a single .NET 10 runtime.
+Most meeting assistants join the call as a visible bot or stream system audio to third-party cloud transcribers. Coteams runs locally on Windows and Linux laptops without a dedicated GPU (tested on AMD Ryzen 5 PRO) inside a single .NET 10 runtime.
 
-- **Bot-free per-process capture.** On Windows 10/11, native WASAPI Process Loopback (`ActivateAudioInterfaceAsync` with `PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE`) captures audio only from the `ms-teams.exe` process tree into a `Remote` (`Otros`) channel. On Linux, PipeWire (`pw-record`) or PulseAudio (`parec`) isolates Teams or the browser tab. Your microphone records in parallel on a `Local` (`Yo`) channel for clean two-channel diarization without browser audio or notification bleed.
-- **Local speech-to-text in C++.** Audio chunks of 4 to 12 seconds are segmented with Silero VAD v5 ONNX (`Microsoft.ML.OnnxRuntime`, with an RMS energy fallback) and transcribed locally by [CrispASR](https://github.com/CrispStrobe/CrispASR) running `Cohere Transcribe 2 Nano` (450M GGUF). No audio leaves your machine.
-- **Dual switchable roles with ADR grounding.** Switch between `Transcriber` and `Participant` mid-meeting. `Transcriber` produces rolling summaries every 3 minutes, drafts short replies for Teams chat, and exports Markdown minutes. `Participant` loads your local Architecture Decision Records (`*.md`) and cites `ADR-XXXX` IDs to rebut weak claims, give technical opinions, flag architectural drift, and propose new ADRs.
+- **Bot-free per-process capture (Desktop & PWA).** On Windows 10/11, native WASAPI Process Loopback (`ActivateAudioInterfaceAsync` with `PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE`) captures audio from either native `ms-teams.exe` or a Microsoft Teams Browser PWA window (Edge, Chrome, Brave, Firefox) into a `Remote` (`Otros`) channel. On Linux—where Microsoft Teams runs as a browser PWA—PipeWire (`pw-record`) or PulseAudio (`parec`) isolates the specific Teams PWA `sink-input` stream so other browser tabs do not bleed in. Your microphone records in parallel on a `Local` (`Yo`) channel for clean two-channel diarization.
+- **Configurable speech-to-text (local default or external API).** Out of the box, audio chunks of 4 to 12 seconds are segmented with Silero VAD v5 ONNX (`Microsoft.ML.OnnxRuntime`, with an RMS fallback) and transcribed locally by [CrispASR](https://github.com/CrispStrobe/CrispASR) running `Cohere Transcribe 2 Nano` (450M GGUF). If the local model is not yet installed, Coteams prompts inside the app to download it with one click, or lets you switch to an external OpenAI-compatible STT API (OpenAI Whisper, Mistral Voxtral, Groq, or custom) from Settings.
+- **In-app LLM provider setup & dual switchable roles.** Configure OpenCode, Mistral, OpenAI, DeepSeek, Ollama, or any OpenAI-compatible endpoint directly in Settings (persisted to `.env`). Switch between `Transcriber` and `Participant` mid-meeting. `Transcriber` produces rolling summaries every 3 minutes, drafts short replies for Teams chat, and exports Markdown minutes. `Participant` loads your local Architecture Decision Records (`*.md`) and cites `ADR-XXXX` IDs to rebut weak claims, give technical opinions, flag architectural drift, and propose new ADRs.
 
 ## Interface preview
 
 | Light mode | Dark mode |
 | :---: | :---: |
-| ![Teams Copilot light desktop UI](docs/screenshots/desktop-light.png) | ![Teams Copilot dark desktop UI](docs/screenshots/desktop-dark.png) |
+| ![Coteams light desktop UI](docs/screenshots/desktop-light.png) | ![Coteams dark desktop UI](docs/screenshots/desktop-dark.png) |
 
 <p align="center">
-  <img src="docs/screenshots/desktop-inspector.png" alt="Teams Copilot transcript inspector and live ADR rebuttal" width="840" />
+  <img src="docs/screenshots/desktop-inspector.png" alt="Coteams transcript inspector and live ADR rebuttal" width="840" />
 </p>
 
 ## Architecture
@@ -95,16 +95,16 @@ After setup finishes, run diagnostics or launch the server directly from the pub
 
 ```bash
 # Inspect CrispASR health, loaded ADRs, LLM settings, and .NET runtime
-./publish/TeamsCopilot check
+./publish/Coteams check
 
 # List detected Teams processes and audio capture devices as JSON
-./publish/TeamsCopilot list-audio
+./publish/Coteams list-audio
 
 # Run the HTTP, SSE, and WebSocket server without opening a browser window
-./publish/TeamsCopilot serve --host 127.0.0.1 --port 8765
+./publish/Coteams serve --host 127.0.0.1 --port 8765
 ```
 
-On Windows, invoke `.\publish\TeamsCopilot.exe` with the same subcommands.
+On Windows, invoke `.\publish\Coteams.exe` with the same subcommands.
 
 ## Live shortcuts
 
@@ -122,7 +122,7 @@ Export any session from the toolbar to download Markdown minutes with the full t
 
 ## Configuration
 
-Copy `.env.example` to `.env` (created automatically by the setup script) and set your preferred OpenAI-compatible provider.
+You can configure both **STT** (local Cohere Transcribe 2 Nano with one-click in-app download, or external OpenAI / Mistral / Groq / custom STT APIs) and **LLM** (OpenCode, Mistral, OpenAI, DeepSeek, Ollama, or custom OpenAI-compatible endpoints) directly inside **Ajustes** in the UI—changes are saved automatically to `.env`. You can also copy `.env.example` to `.env` manually.
 
 ### LLM provider presets
 
@@ -142,12 +142,14 @@ Copy `.env.example` to `.env` (created automatically by the setup script) and se
 | `LLM_API_KEY` | `your_api_key_here` | Bearer token for remote providers (optional for local `127.0.0.1` endpoints). |
 | `LLM_MODEL` | `mistral-small-latest` | Default model for live actions and rolling summaries. |
 | `LLM_DEEP_MODEL` | *(empty)* | Optional heavier model for final minutes (`F5`). Falls back to `LLM_MODEL`. |
-| `STT_URL` | `http://127.0.0.1:8081` | Local CrispASR HTTP server address. |
+| `STT_URL` | `http://127.0.0.1:8081` | Local CrispASR server or external OpenAI-compatible `/v1` STT endpoint. |
+| `STT_API_KEY` | *(empty)* | Optional Bearer token when using an external STT API (OpenAI, Mistral, Groq). |
+| `STT_MODEL` | `cohere-transcribe-2-nano-q8_0.gguf` | Local GGUF filename or remote STT model ID (e.g. `gpt-4o-mini-transcribe`, `voxtral-mini-latest`). |
 | `STT_LANGUAGE` | `auto` | Spoken language hint (`auto`, `es`, `en`, `fr`, `de`, `pt`, `it`). |
 | `STT_TRANSCRIPT_MODE` | `clean` | `clean` strips filler words; `verbatim` keeps raw phrasing. |
-| `CRISPASR_MODEL_PATH` | `./models/cohere-transcribe-2-nano-q8_0.gguf` | Local GGUF model path managed by setup scripts. |
+| `CRISPASR_MODEL_PATH` | `./models/cohere-transcribe-2-nano-q8_0.gguf` | Local GGUF model path managed by setup scripts or in-app downloader. |
 | `CRISPASR_THREADS` | `4` | CPU worker threads for CrispASR. |
-| `TEAMS_PROCESS_NAME` | `ms-teams.exe` | Target process name (`teams-for-linux` or browser name on Linux). |
+| `TEAMS_PROCESS_NAME` | `auto` | `auto` detects Microsoft Teams Desktop (`ms-teams.exe`) and Teams PWA (Edge/Chrome/Brave/Firefox) on Windows & Linux. |
 | `AUDIO_REMOTE_MODE` | `process` | Remote capture source: `process`, `device` (VB-Cable or monitor), or `mock`. |
 | `VAD_MIN_SPEECH_SEC` | `4.0` | Minimum speech window before splitting on a pause. |
 | `VAD_MAX_CHUNK_SEC` | `12.0` | Maximum audio chunk length sent to STT. |
@@ -169,8 +171,8 @@ The repository ships with four ADRs in [`docs/adr/README.md`](docs/adr/README.md
 ## Development
 
 ```bash
-dotnet build TeamsCopilot.sln --configuration Release
-dotnet test TeamsCopilot.sln --configuration Release --no-build
+dotnet build Coteams.sln --configuration Release
+dotnet test Coteams.sln --configuration Release --no-build
 ```
 
 ## Contributing and license

@@ -8,8 +8,8 @@
 Microsoft Teams corporativo suele restringir bots externos en el lobby y no permite registrar apps de Real-time Media sin consentimiento de administrador de Entra ID. Además, Cohere Transcribe 2 Nano no incluye diarización de hablantes, y capturar todo el audio del sistema mezclaría música o notificaciones ajenas a la reunión.
 
 ## Decisión
-Capturar el audio localmente en **dos canales independientes**:
-1. **Canal `Otros`:** filtrado por proceso objetivo (`ms-teams.exe` en Windows mediante WASAPI Process Loopback nativo en C# con `ActivateAudioInterfaceAsync` y `PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE`; en Linux mediante PipeWire/PulseAudio per-process con `pw-record`/`parec`), con respaldo por dispositivo virtual/monitor.
+Capturar el audio localmente en **dos canales independientes**, soportando tanto **Microsoft Teams Desktop** como **Microsoft Teams PWA en navegador** (imprescindible en Linux donde no existe cliente nativo oficial, y habitual también en Windows):
+1. **Canal `Otros`:** detección automática (`TEAMS_PROCESS_NAME=auto`) de Teams Desktop (`ms-teams.exe`) y ventanas/streams de Teams PWA (URLs `teams.microsoft.com` / `teams.cloud.microsoft` / `teams.live.com`, App ID oficial `cifhbcnohmdccbgoicgdjpfamggdegmo` o título de ventana `Microsoft Teams`). En Windows captura el árbol de proceso mediante WASAPI Process Loopback nativo en C# (`ActivateAudioInterfaceAsync` + `PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE`); en Linux aísla el `sink-input` específico de Teams PWA en PipeWire/PulseAudio (`pw-record`/`parec`) sin mezclar otras pestañas del navegador, con respaldo por dispositivo virtual/monitor.
 2. **Canal `Yo`:** captura directa del micrófono del usuario (WinMM `waveIn*` en Windows; `pw-record`/`parec` en Linux).
 
 ## Alternativas consideradas
@@ -22,7 +22,7 @@ Capturar el audio localmente en **dos canales independientes**:
 - Si una actualización de Teams saca el audio por un subproceso fuera del árbol principal, el usuario puede conmutar desde Ajustes al modo dispositivo/monitor.
 
 ## Archivos afectados
-- `src/TeamsCopilot/Audio/ProcessDiscovery.cs`
-- `src/TeamsCopilot/Audio/WindowsWasapiProcessLoopback.cs`
-- `src/TeamsCopilot/Audio/LinuxPipeWireCapture.cs`
-- `src/TeamsCopilot/Audio/AudioCaptureManager.cs`
+- `src/Coteams/Audio/ProcessDiscovery.cs`
+- `src/Coteams/Audio/WindowsWasapiProcessLoopback.cs`
+- `src/Coteams/Audio/LinuxPipeWireCapture.cs`
+- `src/Coteams/Audio/AudioCaptureManager.cs`

@@ -1,0 +1,1137 @@
+(() => {
+  const state = {
+    role: "participant",
+    language: "auto",
+    listening: false,
+    activeMeetingId: null,
+    activeView: "live",
+    meetings: [],
+    adrs: [],
+    segments: [],
+    insights: [],
+    seenSegmentIds: new Set(),
+    seenInsightIds: new Set(),
+    streaming: false,
+    startedAt: null,
+    timerHandle: null,
+    ws: null,
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  const els = {
+    frame: $("workspace-frame"),
+    btnOpenSidebar: $("btn-open-sidebar"),
+    btnCloseSidebar: $("btn-close-sidebar"),
+    btnToggleTranscript: $("btn-toggle-transcript"),
+    btnCloseInspector: $("btn-close-inspector"),
+    btnNewMeeting: $("btn-new-meeting"),
+    meetingsList: $("meetings-list"),
+    sidebarAdrsGroup: $("sidebar-adrs-group"),
+    sidebarAdrList: $("sidebar-adr-list"),
+    adrBadge: $("adr-badge"),
+    llmBadge: $("llm-badge"),
+    llmDot: $("llm-dot"),
+    llmBadgeText: $("llm-badge-text"),
+    btnSettings: $("btn-settings"),
+    btnTheme: $("btn-theme"),
+    themeIcon: $("theme-icon"),
+
+    btnExport: $("btn-export"),
+    btnToggleSession: $("btn-toggle-session"),
+    btnToggleLabel: $("btn-toggle-label"),
+    alertBanner: $("alert-banner"),
+
+    meetingTitleInput: $("meeting-title-input"),
+    capturePill: $("capture-pill"),
+    captureText: $("capture-text"),
+    meetingTimer: $("meeting-timer"),
+    roleTranscriber: $("role-transcriber"),
+    roleParticipant: $("role-participant"),
+    langSelect: $("lang-select"),
+
+    viewLive: $("view-live"),
+    viewNotes: $("view-notes"),
+    canvasEmpty: $("canvas-empty"),
+    copilotHeading: $("copilot-heading"),
+    activeResponseSlot: $("active-response-slot"),
+    insightsFeed: $("insights-feed"),
+    rollingSummaryBody: $("rolling-summary-body"),
+    finalMinutesBody: $("final-minutes-body"),
+
+    customAskForm: $("custom-ask-form"),
+    customAskInput: $("custom-ask-input"),
+
+    segmentCount: $("segment-count"),
+    transcriptSearch: $("transcript-search"),
+    transcriptList: $("transcript-list"),
+    manualForm: $("manual-form"),
+    manualSpeaker: $("manual-speaker"),
+    manualText: $("manual-text"),
+
+    adrDialog: $("adr-dialog"),
+    adrModalBadge: $("adr-modal-badge"),
+    adrModalTitle: $("adr-modal-title"),
+    adrModalMeta: $("adr-modal-meta"),
+    adrModalContent: $("adr-modal-content"),
+    btnCloseAdr: $("btn-close-adr"),
+
+    settingsDialog: $("settings-dialog"),
+    btnCloseSettings: $("btn-close-settings"),
+    cfgRemoteMode: $("cfg-remote-mode"),
+    cfgProcessSelect: $("cfg-process-select"),
+    btnRefreshAudio: $("btn-refresh-audio"),
+    cfgRemoteDevice: $("cfg-remote-device"),
+    cfgMicDevice: $("cfg-mic-device"),
+    cfgEnableMic: $("cfg-enable-mic"),
+    cfgAdrDir: $("cfg-adr-dir"),
+    btnReloadAdrs: $("btn-reload-adrs"),
+    adrListPreview: $("adr-list-preview"),
+    cfgLlmUrl: $("cfg-llm-url"),
+    cfgLlmModel: $("cfg-llm-model"),
+    cfgLlmDeepModel: $("cfg-llm-deep-model"),
+    cfgLlmKey: $("cfg-llm-key"),
+    btnSaveLlm: $("btn-save-llm"),
+    sttHealthText: $("stt-health-text"),
+    setupPrompts: $("setup-prompts"),
+    setupSttRow: $("setup-stt-row"),
+    setupSttDesc: $("setup-stt-desc"),
+    btnPromptDownloadStt: $("btn-prompt-download-stt"),
+    btnPromptExternalStt: $("btn-prompt-external-stt"),
+    inlineDownloadWrap: $("inline-download-wrap"),
+    inlineDownloadMsg: $("inline-download-msg"),
+    inlineDownloadPct: $("inline-download-pct"),
+    inlineDownloadFill: $("inline-download-fill"),
+    setupLlmRow: $("setup-llm-row"),
+    btnPromptConfigLlm: $("btn-prompt-config-llm"),
+
+    prefSttSection: $("pref-stt-section"),
+    prefLlmSection: $("pref-llm-section"),
+    cfgSttPreset: $("cfg-stt-preset"),
+    sttQuantField: $("stt-quant-field"),
+    cfgSttQuant: $("cfg-stt-quant"),
+    sttLocalPanel: $("stt-local-panel"),
+    sttLocalStatus: $("stt-local-status"),
+    btnInstallLocalStt: $("btn-install-local-stt"),
+    sttDownloadWrap: $("stt-download-wrap"),
+    sttDownloadMsg: $("stt-download-msg"),
+    sttDownloadPct: $("stt-download-pct"),
+    sttDownloadFill: $("stt-download-fill"),
+    sttExternalPanel: $("stt-external-panel"),
+    cfgSttUrl: $("cfg-stt-url"),
+    cfgSttModel: $("cfg-stt-model"),
+    cfgSttKey: $("cfg-stt-key"),
+    btnSaveStt: $("btn-save-stt"),
+
+    cfgLlmPreset: $("cfg-llm-preset"),
+    llmSaveStatus: $("llm-save-status"),
+  };
+
+  const STT_PRESETS = {
+    local: { mode: "local", url: "http://127.0.0.1:8081", model: "cohere-transcribe-2-nano-q8_0.gguf" },
+    openai: { mode: "external", url: "https://api.openai.com/v1", model: "gpt-4o-mini-transcribe" },
+    mistral: { mode: "external", url: "https://api.mistral.ai/v1", model: "voxtral-mini-latest" },
+    groq: { mode: "external", url: "https://api.groq.com/openai/v1", model: "whisper-large-v3-turbo" },
+    custom: { mode: "external", url: "", model: "" },
+  };
+
+  const LLM_PRESETS = {
+    mistral: { url: "https://api.mistral.ai/v1", model: "mistral-small-latest" },
+    opencode: { url: "https://opencode.ai/zen/v1", model: "grok-code" },
+    openai: { url: "https://api.openai.com/v1", model: "gpt-4.1-mini" },
+    deepseek: { url: "https://api.deepseek.com/v1", model: "deepseek-chat" },
+    ollama: { url: "http://127.0.0.1:11434/v1", model: "qwen2.5:7b" },
+    custom: { url: "", model: "" },
+  };
+
+  const ACTION_LABELS = {
+    rebut: "Rebatir con ADRs",
+    opinion: "Opinión técnica",
+    adr_check: "Auditoría ADR",
+    draft_message: "Borrador para Teams",
+    rolling_summary: "Resumen rodante",
+    final_minutes: "Acta final",
+    custom: "Consulta",
+  };
+
+  function getMeetingTitle() {
+    return (els.meetingTitleInput.textContent || "").trim();
+  }
+
+  function setMeetingTitle(text) {
+    els.meetingTitleInput.textContent = text || "Nueva reunión de Teams";
+  }
+
+  function showAlert(msg) {
+    if (!msg) {
+      els.alertBanner.classList.add("hidden");
+      els.alertBanner.textContent = "";
+      return;
+    }
+    els.alertBanner.textContent = msg;
+    els.alertBanner.classList.remove("hidden");
+  }
+
+  function formatTime(epochSec) {
+    const d = new Date(epochSec * 1000);
+    return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  }
+
+  function formatElapsed(sec) {
+    const m = Math.floor(sec / 60).toString().padStart(2, "0");
+    const s = Math.floor(sec % 60).toString().padStart(2, "0");
+    return `${m}:${s}`;
+  }
+
+  function escapeHtml(text) {
+    return String(text || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function renderRichText(md) {
+    let safe = escapeHtml(md || "");
+    safe = safe
+      .replace(/^### (.+)$/gm, "<strong>$1</strong>")
+      .replace(/^## (.+)$/gm, "<strong>$1</strong>")
+      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+      .replace(/`([^`]+)`/g, "<code>$1</code>");
+    safe = safe.replace(
+      /\b(ADR-\d{1,5})\b/g,
+      '<button type="button" class="adr-cite" data-adr-id="$1">$1</button>'
+    );
+    return safe;
+  }
+
+  function syncTimer() {
+    if (state.timerHandle) {
+      clearInterval(state.timerHandle);
+      state.timerHandle = null;
+    }
+    if (!state.listening || !state.startedAt) {
+      els.meetingTimer.classList.add("hidden");
+      return;
+    }
+    const tick = () => {
+      const elapsed = Math.max(0, Date.now() / 1000 - state.startedAt);
+      els.meetingTimer.textContent = formatElapsed(elapsed);
+    };
+    tick();
+    els.meetingTimer.classList.remove("hidden");
+    state.timerHandle = setInterval(tick, 1000);
+  }
+
+  function updateRoleUI() {
+    const isParticipant = state.role === "participant";
+    els.roleTranscriber.classList.toggle("active", !isParticipant);
+    els.roleTranscriber.setAttribute("aria-pressed", String(!isParticipant));
+    els.roleParticipant.classList.toggle("active", isParticipant);
+    els.roleParticipant.setAttribute("aria-pressed", String(isParticipant));
+    els.sidebarAdrsGroup.classList.toggle("hidden", !isParticipant);
+    els.copilotHeading.textContent = isParticipant
+      ? "Listo para escuchar Microsoft Teams (Desktop o PWA) con contexto de ADRs."
+      : "Modo Transcriber · organizador neutro de reuniones (Desktop o PWA).";
+    document.querySelectorAll(".participant-only").forEach((el) => {
+      el.classList.toggle("hidden", !isParticipant);
+    });
+  }
+
+  function updateCaptureUI(capture) {
+    const status = capture?.status || "idle";
+    const isLive =
+      status.startsWith("process-loopback") ||
+      status.startsWith("pipewire") ||
+      status.startsWith("pulse") ||
+      status.startsWith("device:") ||
+      status.startsWith("fallback-device") ||
+      status === "mock-ready";
+
+    state.listening = isLive;
+    els.capturePill.className =
+      "meta-status " +
+      (isLive ? "status-live" : status.includes("unavailable") ? "status-warn" : "status-idle");
+
+    if (isLive) {
+      els.captureText.textContent = status === "mock-ready" ? "Simulador activo" : "Escuchando Teams";
+      els.btnToggleSession.classList.add("is-live");
+      els.btnToggleLabel.textContent = "Detener";
+      if (!state.startedAt) state.startedAt = Date.now() / 1000;
+    } else {
+      els.captureText.textContent = status.includes("unavailable") ? "Sin audio de Teams" : "En espera";
+      els.btnToggleSession.classList.remove("is-live");
+      els.btnToggleLabel.textContent = "Escuchar";
+      state.startedAt = null;
+    }
+    syncTimer();
+
+    if (capture?.warnings?.length) {
+      showAlert(capture.warnings.join(" · "));
+    } else {
+      showAlert("");
+    }
+  }
+
+  function setView(viewName) {
+    state.activeView = viewName;
+    document.querySelectorAll(".ghost-tab").forEach((t) => {
+      const active = t.dataset.view === viewName;
+      t.classList.toggle("active", active);
+      t.setAttribute("aria-selected", String(active));
+    });
+    els.viewLive.classList.toggle("active", viewName === "live");
+    els.viewNotes.classList.toggle("active", viewName === "notes");
+  }
+
+  function setInspectorOpen(open) {
+    els.frame.classList.toggle("inspector-open", open);
+    els.btnToggleTranscript.setAttribute("aria-pressed", String(open));
+  }
+
+  function renderMeetings() {
+    if (!state.meetings.length) {
+      els.meetingsList.innerHTML = '<li class="nav-empty">Sin reuniones</li>';
+      return;
+    }
+    els.meetingsList.innerHTML = state.meetings
+      .map((m) => {
+        const active = m.id === state.activeMeetingId ? "active" : "";
+        return `<li><button type="button" class="nav-row ${active}" data-meeting-id="${escapeHtml(m.id)}"><span class="truncate">${escapeHtml(m.title)}</span></button></li>`;
+      })
+      .join("");
+  }
+
+  function renderAdrs(items) {
+    state.adrs = items || [];
+    els.adrBadge.textContent = String(state.adrs.length);
+
+    if (!state.adrs.length) {
+      els.sidebarAdrList.innerHTML = '<li class="nav-empty">Sin archivos</li>';
+      els.adrListPreview.innerHTML = "";
+      return;
+    }
+
+    els.sidebarAdrList.innerHTML = state.adrs
+      .map(
+        (d) =>
+          `<li><button type="button" class="nav-row" data-adr-id="${escapeHtml(d.adr_id)}"><span class="nav-adr-num">${escapeHtml(d.adr_id.replace(/^ADR-/i, ""))}</span><span class="truncate">${escapeHtml(d.title.replace(/^ADR-\d+:\s*/i, ""))}</span></button></li>`
+      )
+      .join("");
+
+    els.adrListPreview.innerHTML = state.adrs
+      .map(
+        (d) =>
+          `<div class="adr-row"><strong>${escapeHtml(d.adr_id)}</strong> · ${escapeHtml(d.title.replace(/^ADR-\d+:\s*/i, ""))} <span class="modal-sub">(${escapeHtml(d.status)})</span></div>`
+      )
+      .join("");
+  }
+
+  function segmentKey(seg, idx) {
+    return seg.id != null ? String(seg.id) : `${seg.timestamp}-${seg.speaker}-${idx}`;
+  }
+
+  function insightKey(ins, idx) {
+    return ins.id != null ? String(ins.id) : `${ins.created_at}-${ins.kind}-${idx}`;
+  }
+
+  function markHistorySeen() {
+    state.seenSegmentIds = new Set(state.segments.map((s, i) => segmentKey(s, i)));
+    state.seenInsightIds = new Set(state.insights.map((ins, i) => insightKey(ins, i)));
+  }
+
+  function renderTranscript(animateNew = false) {
+    const query = els.transcriptSearch.value.trim().toLowerCase();
+    const filtered = query
+      ? state.segments.filter(
+          (s) =>
+            s.text.toLowerCase().includes(query) ||
+            s.speaker.toLowerCase().includes(query)
+        )
+      : state.segments;
+
+    els.segmentCount.textContent = String(state.segments.length);
+
+    if (!filtered.length) {
+      els.transcriptList.innerHTML = query
+        ? '<p class="inspector-empty">Sin coincidencias.</p>'
+        : '<p class="inspector-empty">El audio de Teams aparecerá aquí separando Otros y Yo.</p>';
+      return;
+    }
+
+    els.transcriptList.innerHTML = filtered
+      .map((seg, idx) => {
+        const isMe = seg.speaker.toLowerCase() === "yo" || seg.channel === "local";
+        const key = segmentKey(seg, idx);
+        const isNew = animateNew && !state.seenSegmentIds.has(key);
+        state.seenSegmentIds.add(key);
+        return `
+          <div class="bubble-wrap ${isMe ? "is-me" : ""} ${isNew ? "is-entering" : ""}">
+            <div class="bubble-meta">
+              <span>${escapeHtml(seg.speaker)}</span>
+              <span>${formatTime(seg.timestamp)}</span>
+            </div>
+            <div class="bubble">${escapeHtml(seg.text)}</div>
+          </div>`;
+      })
+      .join("");
+    els.transcriptList.scrollTop = els.transcriptList.scrollHeight;
+  }
+
+  function buildEntryHtml(kind, content, timestamp, isStreaming = false, isEntering = false) {
+    const label = ACTION_LABELS[kind] || kind;
+    const timeStr = isStreaming ? "escribiendo..." : formatTime(timestamp);
+    return `
+      <article class="entry ${isEntering ? "is-entering" : ""}">
+        <div class="entry-head">
+          <span class="entry-label"><strong>${escapeHtml(label)}</strong> · ${escapeHtml(timeStr)}</span>
+          <button type="button" class="entry-copy-btn" data-copy-text="${escapeHtml(content)}" ${isStreaming ? "disabled" : ""}>Copiar</button>
+        </div>
+        <div class="entry-body">${renderRichText(content)}</div>
+      </article>`;
+  }
+
+  function renderInsights(animateNew = false) {
+    const hasContent = state.insights.length > 0 || state.streaming;
+    els.canvasEmpty.classList.toggle("hidden", hasContent);
+    els.insightsFeed.innerHTML = state.insights
+      .map((ins, idx) => {
+        const key = insightKey(ins, idx);
+        const isNew = animateNew && !state.seenInsightIds.has(key);
+        state.seenInsightIds.add(key);
+        return buildEntryHtml(ins.kind, ins.content, ins.created_at, false, isNew);
+      })
+      .join("");
+  }
+
+  function updateNotesPanels(meeting) {
+    if (meeting?.rolling_summary) {
+      els.rollingSummaryBody.classList.remove("muted-copy");
+      els.rollingSummaryBody.innerHTML = renderRichText(meeting.rolling_summary);
+    } else {
+      els.rollingSummaryBody.classList.add("muted-copy");
+      els.rollingSummaryBody.textContent = "Todavía no se ha generado un resumen.";
+    }
+
+    if (meeting?.final_minutes) {
+      els.finalMinutesBody.classList.remove("muted-copy");
+      els.finalMinutesBody.innerHTML = renderRichText(meeting.final_minutes);
+    } else {
+      els.finalMinutesBody.classList.add("muted-copy");
+      els.finalMinutesBody.textContent =
+        "Pulsa «Generar acta» (F5) al terminar para obtener decisiones, tareas e impacto en ADRs.";
+    }
+  }
+
+  async function openAdrViewer(adrId) {
+    const res = await fetch(`/api/adrs/${encodeURIComponent(adrId)}`);
+    if (!res.ok) return;
+    const doc = await res.json();
+    els.adrModalBadge.textContent = doc.adr_id;
+    els.adrModalTitle.textContent = doc.title.replace(/^ADR-\d+:\s*/i, "");
+    els.adrModalMeta.textContent = `${doc.category} · ${doc.status} · ${doc.rel_path}`;
+    els.adrModalContent.innerHTML = renderRichText(doc.content);
+    els.adrDialog.showModal();
+  }
+
+  async function refreshMeetingsList() {
+    const res = await fetch("/api/meetings");
+    const data = await res.json();
+    state.meetings = data.meetings || [];
+    renderMeetings();
+  }
+
+  async function loadMeeting(meetingId) {
+    const res = await fetch(`/api/meetings/${encodeURIComponent(meetingId)}`);
+    if (!res.ok) return;
+    const data = await res.json();
+    state.activeMeetingId = data.meeting.id;
+    setMeetingTitle(data.meeting.title);
+    els.btnExport.disabled = false;
+    state.segments = data.segments || [];
+    state.insights = data.insights || [];
+    markHistorySeen();
+    els.activeResponseSlot.innerHTML = "";
+    renderMeetings();
+    renderTranscript(false);
+    renderInsights(false);
+    updateNotesPanels(data.meeting);
+    els.frame.classList.remove("sidebar-open");
+  }
+
+  async function refreshStatus() {
+    const res = await fetch("/api/status");
+    const data = await res.json();
+
+    state.role = data.role;
+    state.language = data.language;
+    els.langSelect.value = data.language;
+    updateRoleUI();
+    updateCaptureUI(data.capture);
+
+    state.activeMeetingId = data.active_meeting?.id || null;
+    els.btnExport.disabled = !state.activeMeetingId;
+    if (data.active_meeting?.title) {
+      setMeetingTitle(data.active_meeting.title);
+    }
+
+    state.segments = data.segments || [];
+    state.insights = data.insights || [];
+    markHistorySeen();
+    renderTranscript(false);
+    renderInsights(false);
+    updateNotesPanels(data.active_meeting);
+
+    els.cfgAdrDir.value = data.adrs.dir || "./docs/adr";
+    renderAdrs(data.adrs.items || []);
+
+    els.cfgLlmUrl.value = data.llm.base_url || "";
+    els.cfgLlmModel.value = data.llm.model || "";
+    els.cfgLlmDeepModel.value = data.llm.deep_model || "";
+    els.cfgLlmPreset.value = detectLlmPreset(data.llm.base_url);
+    els.llmDot.classList.toggle("ok", Boolean(data.llm.configured));
+    els.llmBadgeText.textContent = data.llm.configured ? data.llm.model : "Conectar modelo";
+    els.llmSaveStatus.textContent = data.llm.configured
+      ? `Activo · ${data.llm.model}`
+      : "Sin API Key configurada";
+
+    applySttConfigUI(data.stt_config, data.stt);
+    updateSetupPrompts(data.stt_config, data.stt, data.llm);
+
+    if (data.defaults) {
+      els.cfgRemoteMode.value = data.defaults.audio_remote_mode || "process";
+    }
+
+    await refreshMeetingsList();
+  }
+
+  function detectLlmPreset(baseUrl) {
+    const u = (baseUrl || "").toLowerCase();
+    if (u.includes("api.mistral.ai")) return "mistral";
+    if (u.includes("opencode.ai")) return "opencode";
+    if (u.includes("api.openai.com")) return "openai";
+    if (u.includes("api.deepseek.com")) return "deepseek";
+    if (u.includes("11434")) return "ollama";
+    return "custom";
+  }
+
+  function detectSttPreset(sttConfig) {
+    if (!sttConfig || sttConfig.mode === "local") return "local";
+    const u = (sttConfig.base_url || "").toLowerCase();
+    if (u.includes("api.openai.com")) return "openai";
+    if (u.includes("api.mistral.ai")) return "mistral";
+    if (u.includes("api.groq.com")) return "groq";
+    return "custom";
+  }
+
+  function syncSttPanelVisibility() {
+    const isLocal = els.cfgSttPreset.value === "local";
+    els.sttLocalPanel.classList.toggle("hidden", !isLocal);
+    els.sttQuantField.classList.toggle("hidden", !isLocal);
+    els.sttExternalPanel.classList.toggle("hidden", isLocal);
+  }
+
+  function applySttConfigUI(sttConfig, sttHealth) {
+    const preset = detectSttPreset(sttConfig);
+    els.cfgSttPreset.value = preset;
+    syncSttPanelVisibility();
+
+    if (sttConfig) {
+      els.cfgSttUrl.value = sttConfig.mode === "external" ? sttConfig.base_url || "" : "";
+      els.cfgSttModel.value = sttConfig.model || "";
+      const file = (sttConfig.local?.default_model_file || "").toLowerCase();
+      if (file.includes("q4_k")) els.cfgSttQuant.value = "q4_k";
+      else if (file.includes("q5_k")) els.cfgSttQuant.value = "q5_k";
+      else els.cfgSttQuant.value = "q8_0";
+
+      const local = sttConfig.local;
+      if (local?.all_installed) {
+        els.sttLocalStatus.textContent = `Instalado · ${local.default_model_file}`;
+        els.btnInstallLocalStt.textContent = "Reinstalar / cambiar";
+      } else {
+        els.sttLocalStatus.textContent = `No instalado · ¿Descargar por defecto (~${local?.default_model_size_mb || 482} MB)?`;
+        els.btnInstallLocalStt.textContent = "Descargar modelo";
+      }
+    }
+
+    if (sttHealth?.ok) {
+      els.sttHealthText.textContent = `STT listo (${sttHealth.backend || sttConfig?.model || "Cohere Nano"})`;
+    } else if (sttConfig?.mode === "external") {
+      els.sttHealthText.textContent = sttHealth?.error || "Configura URL, modelo y API Key para STT externo";
+    } else if (sttConfig?.local?.all_installed) {
+      els.sttHealthText.textContent = "Voz local detenida · guarda STT para iniciarla";
+    } else {
+      els.sttHealthText.textContent = "Modelo local pendiente de descarga";
+    }
+  }
+
+  function updateSetupPrompts(sttConfig, sttHealth, llm) {
+    const needsLocalStt = sttConfig?.mode === "local" && !sttConfig?.local?.all_installed && !sttHealth?.ok;
+    const needsLlm = !llm?.configured;
+
+    els.setupSttRow.classList.toggle("hidden", !needsLocalStt);
+    els.setupLlmRow.classList.toggle("hidden", !needsLlm);
+    els.setupPrompts.classList.toggle("hidden", !needsLocalStt && !needsLlm);
+
+    if (needsLocalStt && sttConfig?.local) {
+      els.setupSttDesc.textContent = `¿Descargar el modelo de voz local por defecto (Cohere Transcribe 2 Nano · ~${sttConfig.local.default_model_size_mb || 482} MB)?`;
+    }
+  }
+
+  function setDownloadProgress(visible, message = "", percent = 0) {
+    const pct = Math.max(0, Math.min(100, Number(percent) || 0));
+    els.inlineDownloadWrap.classList.toggle("hidden", !visible);
+    els.sttDownloadWrap.classList.toggle("hidden", !visible);
+    els.inlineDownloadMsg.textContent = message;
+    els.sttDownloadMsg.textContent = message;
+    els.inlineDownloadPct.textContent = `${pct}%`;
+    els.sttDownloadPct.textContent = `${pct}%`;
+    els.inlineDownloadFill.style.width = `${pct}%`;
+    els.sttDownloadFill.style.width = `${pct}%`;
+  }
+
+  async function installDefaultLocalStt() {
+    const quant = els.cfgSttQuant.value || "q8_0";
+    els.btnInstallLocalStt.disabled = true;
+    els.btnPromptDownloadStt.disabled = true;
+    setDownloadProgress(true, "Iniciando descarga de Cohere Transcribe 2 Nano...", 2);
+
+    try {
+      const resp = await fetch("/api/stt/install-default", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ quant }),
+      });
+
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() || "";
+
+        for (const line of lines) {
+          if (!line.startsWith("data:")) continue;
+          const evt = JSON.parse(line.slice(5).trim());
+          if (evt.error) {
+            showAlert(evt.error);
+            setDownloadProgress(false);
+          } else {
+            setDownloadProgress(true, evt.message || "Descargando...", evt.percent ?? 0);
+            if (evt.done) {
+              if (evt.stt_config || evt.stt) {
+                applySttConfigUI(evt.stt_config, evt.stt);
+              }
+              await refreshStatus();
+              setTimeout(() => setDownloadProgress(false), 1200);
+            }
+          }
+        }
+      }
+    } catch (err) {
+      showAlert(`Error en descarga local: ${err}`);
+      setDownloadProgress(false);
+    } finally {
+      els.btnInstallLocalStt.disabled = false;
+      els.btnPromptDownloadStt.disabled = false;
+    }
+  }
+
+  async function refreshAudioSources() {
+    const res = await fetch("/api/audio/sources");
+    const data = await res.json();
+
+    const procOpts = ['<option value="">Automático (Teams Desktop o PWA)</option>'];
+    (data.processes || []).forEach((p) => {
+      const tag = p.category === "teams_pwa" ? " [Teams PWA]" : p.is_recommended ? " [Teams]" : "";
+      procOpts.push(
+        `<option value="${p.pid}" data-name="${escapeHtml(p.name)}">${escapeHtml(p.name)} (PID ${p.pid})${tag}</option>`
+      );
+    });
+    els.cfgProcessSelect.innerHTML = procOpts.join("");
+
+    const micOpts = ['<option value="">Micrófono predeterminado</option>'];
+    const remOpts = ['<option value="">Ninguno</option>'];
+    (data.devices || []).forEach((d) => {
+      const opt = `<option value="${escapeHtml(d.id)}">${escapeHtml(d.name)}</option>`;
+      if (d.kind === "monitor") {
+        remOpts.push(opt);
+      } else {
+        micOpts.push(opt);
+        remOpts.push(opt);
+      }
+    });
+    els.cfgMicDevice.innerHTML = micOpts.join("");
+    els.cfgRemoteDevice.innerHTML = remOpts.join("");
+  }
+
+  async function startFreshMeeting() {
+    const selectedOpt = els.cfgProcessSelect.selectedOptions[0];
+    const targetPid = els.cfgProcessSelect.value ? Number(els.cfgProcessSelect.value) : null;
+    const procName = selectedOpt?.dataset?.name || undefined;
+
+    const payload = {
+      title: getMeetingTitle(),
+      role: state.role,
+      language: state.language,
+      adr_dir: els.cfgAdrDir.value.trim() || undefined,
+      remote_mode: els.cfgRemoteMode.value,
+      process_name: procName,
+      target_pid: targetPid,
+      remote_device: els.cfgRemoteDevice.value,
+      mic_device: els.cfgMicDevice.value,
+      enable_mic: els.cfgEnableMic.checked,
+    };
+
+    const res = await fetch("/api/meetings/start", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    state.activeMeetingId = data.meeting?.id || null;
+    if (data.meeting?.title) setMeetingTitle(data.meeting.title);
+    els.btnExport.disabled = !state.activeMeetingId;
+    state.segments = [];
+    state.insights = [];
+    markHistorySeen();
+    els.activeResponseSlot.innerHTML = "";
+    renderTranscript(false);
+    renderInsights(false);
+    updateNotesPanels(data.meeting);
+    updateCaptureUI(data.capture);
+    await refreshMeetingsList();
+  }
+
+  async function toggleSession() {
+    if (state.listening) {
+      const res = await fetch("/api/meetings/stop", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mark_completed: false }),
+      });
+      const data = await res.json();
+      updateCaptureUI(data.capture);
+      return;
+    }
+    await startFreshMeeting();
+  }
+
+  async function runCopilotAction(action, userNote = "") {
+    if (state.streaming) return;
+    if (action !== "rolling_summary" && action !== "final_minutes") {
+      setView("live");
+    }
+
+    state.streaming = true;
+    els.canvasEmpty.classList.add("hidden");
+    let accumulated = "";
+    els.activeResponseSlot.innerHTML = buildEntryHtml(action, "", Date.now() / 1000, true, true);
+    const activeBodyEl = () => els.activeResponseSlot.querySelector(".entry-body");
+    document.querySelectorAll(".quick-link").forEach((b) => (b.disabled = true));
+
+    try {
+      const resp = await fetch("/api/copilot/action", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action,
+          user_note: userNote,
+          meeting_id: state.activeMeetingId,
+        }),
+      });
+
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() || "";
+        for (const line of lines) {
+          if (!line.startsWith("data:")) continue;
+          const payload = JSON.parse(line.slice(5).trim());
+          if (payload.error) {
+            showAlert(payload.error);
+            els.activeResponseSlot.innerHTML = "";
+          } else if (payload.token) {
+            accumulated += payload.token;
+            const bodyEl = activeBodyEl();
+            if (bodyEl) {
+              bodyEl.innerHTML = renderRichText(accumulated);
+            } else {
+              els.activeResponseSlot.innerHTML = buildEntryHtml(action, accumulated, Date.now() / 1000, true, false);
+            }
+          }
+        }
+      }
+
+      if (accumulated) {
+        if (action === "rolling_summary") {
+          els.rollingSummaryBody.classList.remove("muted-copy");
+          els.rollingSummaryBody.innerHTML = renderRichText(accumulated);
+        } else if (action === "final_minutes") {
+          els.finalMinutesBody.classList.remove("muted-copy");
+          els.finalMinutesBody.innerHTML = renderRichText(accumulated);
+          setView("notes");
+        }
+      }
+      els.activeResponseSlot.innerHTML = "";
+    } catch (err) {
+      showAlert(String(err));
+      els.activeResponseSlot.innerHTML = "";
+    } finally {
+      state.streaming = false;
+      document.querySelectorAll(".quick-link").forEach((b) => (b.disabled = false));
+      renderInsights();
+    }
+  }
+
+  function connectWebSocket() {
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    const ws = new WebSocket(`${proto}//${location.host}/ws`);
+    state.ws = ws;
+
+    ws.onmessage = (evt) => {
+      const msg = JSON.parse(evt.data);
+      if (msg.type === "transcript" && msg.segment) {
+        state.segments.push(msg.segment);
+        state.activeMeetingId = msg.segment.meeting_id;
+        els.btnExport.disabled = false;
+        renderTranscript(true);
+      } else if (msg.type === "insight" && msg.insight) {
+        state.insights.unshift(msg.insight);
+        renderInsights(true);
+      } else if (msg.type === "rolling_summary" && msg.content) {
+        els.rollingSummaryBody.classList.remove("muted-copy");
+        els.rollingSummaryBody.innerHTML = renderRichText(msg.content);
+      } else if (msg.type === "stt_error") {
+        showAlert(`Error de transcripción: ${msg.error}`);
+      } else if (msg.type === "adrs_reloaded") {
+        renderAdrs(msg.adrs || []);
+      }
+    };
+
+    ws.onclose = () => {
+      setTimeout(connectWebSocket, 2500);
+    };
+  }
+
+  function applyTheme(theme) {
+    document.documentElement.dataset.theme = theme;
+    const isDark = theme === "dark";
+    els.btnTheme.setAttribute("aria-pressed", String(isDark));
+    els.themeIcon.innerHTML = isDark
+      ? '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/>'
+      : '<path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79Z"/>';
+  }
+
+  // Event bindings
+  els.btnOpenSidebar.addEventListener("click", () => {
+    if (window.innerWidth <= 960) {
+      els.frame.classList.toggle("sidebar-open");
+    } else {
+      els.frame.classList.toggle("sidebar-collapsed");
+    }
+  });
+
+  els.btnCloseSidebar.addEventListener("click", () => {
+    els.frame.classList.remove("sidebar-open");
+  });
+
+  els.btnToggleTranscript.addEventListener("click", () => {
+    setInspectorOpen(!els.frame.classList.contains("inspector-open"));
+  });
+
+  els.btnCloseInspector.addEventListener("click", () => setInspectorOpen(false));
+
+  document.querySelectorAll(".ghost-tab").forEach((tab) => {
+    tab.addEventListener("click", () => setView(tab.dataset.view));
+  });
+
+  els.btnNewMeeting.addEventListener("click", () => {
+    setMeetingTitle(`Reunión ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`);
+    els.meetingTitleInput.focus();
+    els.frame.classList.remove("sidebar-open");
+  });
+
+  els.meetingTitleInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      els.meetingTitleInput.blur();
+    }
+  });
+
+  els.meetingTitleInput.addEventListener("blur", async () => {
+    const title = getMeetingTitle();
+    if (!state.activeMeetingId || !title) return;
+    await fetch(`/api/meetings/${encodeURIComponent(state.activeMeetingId)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title }),
+    });
+    await refreshMeetingsList();
+  });
+
+  [els.roleTranscriber, els.roleParticipant].forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const role = btn.dataset.role;
+      state.role = role;
+      updateRoleUI();
+      await fetch("/api/role", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ role }),
+      });
+    });
+  });
+
+  els.langSelect.addEventListener("change", async () => {
+    state.language = els.langSelect.value;
+    await fetch("/api/language", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ language: state.language }),
+    });
+  });
+
+  els.btnToggleSession.addEventListener("click", toggleSession);
+  els.transcriptSearch.addEventListener("input", renderTranscript);
+
+  els.manualForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const text = els.manualText.value.trim();
+    if (!text) return;
+    els.manualText.value = "";
+    const res = await fetch("/api/transcript/manual", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ speaker: els.manualSpeaker.value, text }),
+    });
+    const data = await res.json();
+    if (data.segment) {
+      state.activeMeetingId = data.segment.meeting_id;
+      els.btnExport.disabled = false;
+      await refreshMeetingsList();
+    }
+  });
+
+  document.addEventListener("click", async (e) => {
+    const actionEl = e.target.closest("[data-action]");
+    if (actionEl) {
+      runCopilotAction(actionEl.dataset.action);
+      return;
+    }
+
+    const adrBtn = e.target.closest("[data-adr-id]");
+    if (adrBtn) {
+      openAdrViewer(adrBtn.dataset.adrId);
+      return;
+    }
+
+    const meetBtn = e.target.closest("[data-meeting-id]");
+    if (meetBtn) {
+      loadMeeting(meetBtn.dataset.meetingId);
+      return;
+    }
+
+    const copyBtn = e.target.closest(".entry-copy-btn");
+    if (copyBtn) {
+      await navigator.clipboard.writeText(copyBtn.dataset.copyText || "");
+      copyBtn.textContent = "Copiado";
+      setTimeout(() => (copyBtn.textContent = "Copiar"), 1400);
+    }
+  });
+
+  els.customAskForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const note = els.customAskInput.value.trim();
+    if (!note) return;
+    els.customAskInput.value = "";
+    runCopilotAction("custom", note);
+  });
+
+  els.btnExport.addEventListener("click", () => {
+    if (!state.activeMeetingId) return;
+    window.location.href = `/api/meetings/${state.activeMeetingId}/export`;
+  });
+
+  async function openSettings(focusSection = null) {
+    await refreshAudioSources();
+    els.settingsDialog.showModal();
+    if (focusSection === "stt") {
+      els.prefSttSection.scrollIntoView({ behavior: "smooth", block: "start" });
+    } else if (focusSection === "llm") {
+      els.prefLlmSection.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }
+
+  els.btnSettings.addEventListener("click", () => openSettings());
+  els.llmBadge.addEventListener("click", () => openSettings("llm"));
+  els.btnPromptConfigLlm.addEventListener("click", () => openSettings("llm"));
+  els.btnPromptDownloadStt.addEventListener("click", installDefaultLocalStt);
+  els.btnPromptExternalStt.addEventListener("click", async () => {
+    els.cfgSttPreset.value = "openai";
+    els.cfgSttUrl.value = STT_PRESETS.openai.url;
+    els.cfgSttModel.value = STT_PRESETS.openai.model;
+    syncSttPanelVisibility();
+    await openSettings("stt");
+  });
+
+  els.cfgSttPreset.addEventListener("change", () => {
+    const preset = STT_PRESETS[els.cfgSttPreset.value];
+    syncSttPanelVisibility();
+    if (preset && preset.mode === "external" && preset.url) {
+      els.cfgSttUrl.value = preset.url;
+      els.cfgSttModel.value = preset.model;
+    }
+  });
+
+  els.btnInstallLocalStt.addEventListener("click", installDefaultLocalStt);
+
+  els.btnSaveStt.addEventListener("click", async () => {
+    const isLocal = els.cfgSttPreset.value === "local";
+    const quant = els.cfgSttQuant.value || "q8_0";
+    const localModelFile = `cohere-transcribe-2-nano-${quant}.gguf`;
+    const body = isLocal
+      ? {
+          mode: "local",
+          base_url: "http://127.0.0.1:8081",
+          model: localModelFile,
+          model_path: `./models/${localModelFile}`,
+        }
+      : {
+          mode: "external",
+          base_url: els.cfgSttUrl.value.trim(),
+          model: els.cfgSttModel.value.trim(),
+          api_key: els.cfgSttKey.value.trim() || null,
+        };
+
+    els.btnSaveStt.disabled = true;
+    try {
+      const res = await fetch("/api/settings/stt", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json();
+      els.cfgSttKey.value = "";
+      applySttConfigUI(data.stt_config, data.stt);
+      await refreshStatus();
+    } finally {
+      els.btnSaveStt.disabled = false;
+    }
+  });
+
+  els.cfgLlmPreset.addEventListener("change", () => {
+    const preset = LLM_PRESETS[els.cfgLlmPreset.value];
+    if (preset && preset.url) {
+      els.cfgLlmUrl.value = preset.url;
+      els.cfgLlmModel.value = preset.model;
+    }
+  });
+
+  els.btnCloseSettings.addEventListener("click", () => els.settingsDialog.close());
+  els.btnCloseAdr.addEventListener("click", () => els.adrDialog.close());
+  els.btnRefreshAudio.addEventListener("click", refreshAudioSources);
+
+  els.btnReloadAdrs.addEventListener("click", async () => {
+    const res = await fetch("/api/adrs/reload", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ adr_dir: els.cfgAdrDir.value.trim() }),
+    });
+    const data = await res.json();
+    renderAdrs(data.adrs || []);
+  });
+
+  els.btnSaveLlm.addEventListener("click", async () => {
+    els.btnSaveLlm.disabled = true;
+    try {
+      const res = await fetch("/api/settings/llm", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          base_url: els.cfgLlmUrl.value.trim(),
+          model: els.cfgLlmModel.value.trim(),
+          deep_model: els.cfgLlmDeepModel.value.trim(),
+          api_key: els.cfgLlmKey.value.trim() || null,
+        }),
+      });
+      const data = await res.json();
+      els.cfgLlmKey.value = "";
+      els.llmDot.classList.toggle("ok", Boolean(data.configured));
+      els.llmBadgeText.textContent = data.configured ? data.model : "Conectar modelo";
+      els.llmSaveStatus.textContent = data.configured
+        ? `Guardado en .env · ${data.model}`
+        : "Guardado · falta API Key";
+      await refreshStatus();
+    } finally {
+      els.btnSaveLlm.disabled = false;
+    }
+  });
+
+  els.btnTheme.addEventListener("click", () => {
+    const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+    applyTheme(next);
+    localStorage.setItem("tc-theme", next);
+  });
+
+  const params = new URLSearchParams(location.search);
+  const queryTheme = params.get("theme");
+  const savedTheme = localStorage.getItem("tc-theme");
+  const systemDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+  const initialTheme =
+    queryTheme === "dark" || queryTheme === "light"
+      ? queryTheme
+      : savedTheme === "dark" || savedTheme === "light"
+        ? savedTheme
+        : systemDark
+          ? "dark"
+          : "light";
+  applyTheme(initialTheme);
+
+  function initLaunchSplash() {
+    const splash = document.getElementById("launch-splash");
+    if (!splash) return;
+    const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reduced) {
+      splash.remove();
+      return;
+    }
+    setTimeout(() => {
+      splash.classList.add("is-leaving");
+      setTimeout(() => splash.remove(), 250);
+    }, 460);
+  }
+  initLaunchSplash();
+
+  // Support ?inspector=1 query param for deep-linking directly with transcript open
+  if (params.get("inspector") === "1") {
+    setInspectorOpen(true);
+  }
+
+  window.addEventListener("keydown", (e) => {
+    const map = {
+      F1: "rebut",
+      F2: "opinion",
+      F3: "draft_message",
+      F4: "rolling_summary",
+      F5: "final_minutes",
+    };
+    const action = map[e.key];
+    if (!action) return;
+    if (state.role === "transcriber" && (action === "rebut" || action === "opinion")) return;
+    e.preventDefault();
+    runCopilotAction(action);
+  });
+
+  refreshStatus().then(connectWebSocket);
+})();

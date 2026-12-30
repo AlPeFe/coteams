@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    Instala Teams Copilot en Windows (Ryzen 5 PRO / x86_64):
+    Instala Coteams en Windows (Ryzen 5 PRO / x86_64):
     CrispASR (CPU AVX2 o Vulkan AMD Radeon) + Cohere Transcribe 2 Nano GGUF + Silero VAD + compilación .NET C#.
 .EXAMPLE
     .\scripts\setup.ps1
@@ -36,7 +36,7 @@ $SileroUrl = "https://github.com/snakers4/silero-vad/raw/master/src/silero_vad/d
 
 $DotnetCmd = Get-Command dotnet -ErrorAction SilentlyContinue
 
-Write-Host "==> Teams Copilot setup (Windows · .NET C#)" -ForegroundColor Cyan
+Write-Host "==> Coteams setup (Windows · .NET C#)" -ForegroundColor Cyan
 Write-Host "    CrispASR asset : $AssetName"
 Write-Host "    Modelo STT     : $ModelFile"
 Write-Host "    .NET SDK       : $(if ($DotnetCmd) { $DotnetCmd.Source } else { 'no encontrado (requiere .NET 10 SDK)' })"
@@ -45,7 +45,7 @@ if ($DryRun) {
     Write-Host "[dry-run] CrispASR URL : $CrispUrl"
     Write-Host "[dry-run] Model URL    : $ModelUrl"
     Write-Host "[dry-run] Silero URL   : $SileroUrl"
-    Write-Host "[dry-run] Build cmd    : dotnet publish src\TeamsCopilot\TeamsCopilot.csproj -c Release -o publish"
+    Write-Host "[dry-run] Build cmd    : dotnet publish src\Coteams\Coteams.csproj -c Release -o publish"
     exit 0
 }
 
@@ -97,11 +97,11 @@ if (-not $SkipModel) {
     }
 }
 
-# 3) Compilar y publicar TeamsCopilot.exe (.NET C#)
-Write-Host "==> Compilando TeamsCopilot.exe (.NET C#)..." -ForegroundColor Cyan
-& $DotnetCmd.Source publish "src\TeamsCopilot\TeamsCopilot.csproj" -c Release -o "publish"
+# 3) Compilar y publicar Coteams.exe (.NET C#)
+Write-Host "==> Compilando Coteams.exe (.NET C#)..." -ForegroundColor Cyan
+& $DotnetCmd.Source publish "src\Coteams\Coteams.csproj" -c Release -o "publish"
 if ($LASTEXITCODE -ne 0) {
-    Write-Error "Error compilando TeamsCopilot.csproj."
+    Write-Error "Error compilando Coteams.csproj."
     exit $LASTEXITCODE
 }
 

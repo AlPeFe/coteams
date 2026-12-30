@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    Arranca CrispASR (Cohere Transcribe 2 Nano) + TeamsCopilot.exe (.NET C#) + ventana ligera de UI en Windows.
+    Arranca CrispASR (Cohere Transcribe 2 Nano) + Coteams.exe (.NET C#) + ventana ligera de UI en Windows.
 #>
 [CmdletBinding()]
 param(
@@ -75,7 +75,7 @@ try {
     }
 
     $UiUrl = "http://${AppHost}:${AppPort}"
-    Write-Host "==> Arrancando Teams Copilot (.NET C#) en $UiUrl" -ForegroundColor Cyan
+    Write-Host "==> Arrancando Coteams (.NET C#) en $UiUrl" -ForegroundColor Cyan
 
     # 2) Abrir mini ventana (Edge --app o navegador por defecto) tras breve espera
     if (-not $NoBrowser) {
@@ -110,11 +110,11 @@ try {
     }
 
     $env:CRISPASR_AUTO_START = "false"
-    $PublishedExe = Join-Path $RootDir "publish\TeamsCopilot.exe"
+    $PublishedExe = Join-Path $RootDir "publish\Coteams.exe"
     if (Test-Path $PublishedExe) {
         & $PublishedExe serve --host $AppHost --port $AppPort
     } else {
-        dotnet run --project "src\TeamsCopilot\TeamsCopilot.csproj" -c Release -- serve --host $AppHost --port $AppPort
+        dotnet run --project "src\Coteams\Coteams.csproj" -c Release -- serve --host $AppHost --port $AppPort
     }
 } finally {
     if ($SttProc -and -not $SttProc.HasExited) {

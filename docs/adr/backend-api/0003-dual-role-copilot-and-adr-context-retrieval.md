@@ -21,7 +21,7 @@ Implementar un cliente OpenAI-compatible genérico en C# (`HttpClient` + `IAsync
 - Compatible con cualquier proveedor OpenAI (`/v1/chat/completions`), permitiendo usar un modelo rápido en vivo (`LLM_MODEL`) y opcionalmente uno más profundo (`LLM_DEEP_MODEL`) para el acta final.
 
 ## Archivos afectados
-- `src/TeamsCopilot/Services/AdrStore.cs`
-- `src/TeamsCopilot/Services/RolePrompts.cs`
-- `src/TeamsCopilot/Services/LlmClient.cs`
-- `src/TeamsCopilot/Services/MeetingEngine.cs`
+- `src/Coteams/Services/AdrStore.cs`
+- `src/Coteams/Services/RolePrompts.cs`
+- `src/Coteams/Services/LlmClient.cs`
+- `src/Coteams/Services/MeetingEngine.cs`
