@@ -27,6 +27,8 @@ public sealed class MeetingEngine : IDisposable
     private readonly ILogger<MeetingEngine>? _logger;
     private readonly SemaphoreSlim _lifecycleGate = new(1, 1);
     private readonly ConcurrentDictionary<Guid, Action<string>> _subscribers = new();
+    private readonly ConcurrentDictionary<string, byte> _backgroundMinutesJobs = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, int> _lastSummarizedByMeeting = new(StringComparer.Ordinal);
 
     private CrispAsrProcessManager? _crispAsrProc;
     private CancellationTokenSource? _workerCts;
@@ -44,10 +46,12 @@ public sealed class MeetingEngine : IDisposable
     public LocalModelInstaller Installer { get; } = new();
 
     public string? ActiveMeetingId { get; set; }
+    public string? RecordingMeetingId { get; private set; }
     public RoleName CurrentRole { get; private set; }
     public string CurrentLanguage { get; private set; }
     public int LastSegmentCountSummarized { get; private set; }
     public CaptureStatusInfo CaptureInfo { get; private set; } = new("idle", null, []);
+    public IReadOnlyList<string> BackgroundMinutesJobs => [.. _backgroundMinutesJobs.Keys];
 
     [ActivatorUtilitiesConstructor]
     public MeetingEngine(
@@ -151,8 +155,44 @@ public sealed class MeetingEngine : IDisposable
         }
     }
 
-    public MeetingRecord? GetActiveMeeting() =>
-        string.IsNullOrWhiteSpace(ActiveMeetingId) ? null : Store.GetMeeting(ActiveMeetingId);
+    public MeetingRecord? GetActiveMeeting()
+    {
+        var id = !string.IsNullOrWhiteSpace(RecordingMeetingId) ? RecordingMeetingId : ActiveMeetingId;
+        return string.IsNullOrWhiteSpace(id) ? null : Store.GetMeeting(id);
+    }
+
+    public MeetingRecord? GetRecordingMeeting() =>
+        string.IsNullOrWhiteSpace(RecordingMeetingId) ? null : Store.GetMeeting(RecordingMeetingId);
+
+    /// <summary>
+    /// Creates a draft meeting session without interrupting any live recording running in parallel.
+    /// </summary>
+    public MeetingRecord CreateDraftMeeting(
+        string title = "",
+        RoleName? role = null,
+        string? language = null,
+        string? adrDir = null)
+    {
+        var resolvedRole = role ?? CurrentRole;
+        var resolvedLang = string.IsNullOrWhiteSpace(language) ? CurrentLanguage : language.Trim();
+        var meetingTitle = string.IsNullOrWhiteSpace(title)
+            ? $"Reunión Teams {DateTime.Now:yyyy-MM-dd HH:mm}"
+            : title.Trim();
+
+        var meeting = Store.CreateMeeting(
+            title: meetingTitle,
+            role: resolvedRole.ToApiString(),
+            language: resolvedLang,
+            adrDir: string.IsNullOrWhiteSpace(adrDir) ? Adrs.AdrDir : adrDir.Trim());
+
+        if (string.IsNullOrWhiteSpace(ActiveMeetingId))
+        {
+            ActiveMeetingId = meeting.Id;
+        }
+
+        Broadcast(new { type = "meeting_created", meeting });
+        return meeting;
+    }
 
     public async Task<MeetingStartedEvent> StartMeetingAsync(
         string title = "",
@@ -165,12 +205,30 @@ public sealed class MeetingEngine : IDisposable
         string? remoteDevice = null,
         string? micDevice = null,
         bool enableMic = true,
+        string? resumeMeetingId = null,
+        bool generateMinutesForPrevious = false,
         CancellationToken cancellationToken = default)
     {
         await _lifecycleGate.WaitAsync(cancellationToken);
         try
         {
-            await StopCaptureCoreAsync(markCompleted: false, drainPending: false);
+            var prevId = RecordingMeetingId;
+            MeetingRecord? prevMeeting = null;
+
+            if (!string.IsNullOrWhiteSpace(prevId) &&
+                !string.Equals(prevId, resumeMeetingId, StringComparison.Ordinal))
+            {
+                await StopCaptureCoreAsync(markCompleted: true, drainPending: true);
+                prevMeeting = Store.GetMeeting(prevId);
+                if (generateMinutesForPrevious)
+                {
+                    TriggerBackgroundFinalMinutes(prevId);
+                }
+            }
+            else
+            {
+                await StopCaptureCoreAsync(markCompleted: false, drainPending: false);
+            }
 
             if (!string.IsNullOrWhiteSpace(adrDir))
             {
@@ -190,18 +248,36 @@ public sealed class MeetingEngine : IDisposable
                 CurrentLanguage = language.Trim();
             }
 
-            var meetingTitle = string.IsNullOrWhiteSpace(title)
-                ? $"Reunión Teams {DateTime.Now:yyyy-MM-dd HH:mm}"
-                : title.Trim();
+            MeetingRecord meeting;
+            if (!string.IsNullOrWhiteSpace(resumeMeetingId) &&
+                Store.GetMeeting(resumeMeetingId.Trim()) is { } existing)
+            {
+                var updatedTitle = string.IsNullOrWhiteSpace(title) ? existing.Title : title.Trim();
+                meeting = Store.UpdateMeeting(
+                    existing.Id,
+                    title: updatedTitle,
+                    role: CurrentRole.ToApiString(),
+                    language: CurrentLanguage,
+                    status: "active",
+                    adrDir: Adrs.AdrDir) ?? existing;
+            }
+            else
+            {
+                var meetingTitle = string.IsNullOrWhiteSpace(title)
+                    ? $"Reunión Teams {DateTime.Now:yyyy-MM-dd HH:mm}"
+                    : title.Trim();
 
-            var meeting = Store.CreateMeeting(
-                title: meetingTitle,
-                role: CurrentRole.ToApiString(),
-                language: CurrentLanguage,
-                adrDir: Adrs.AdrDir);
+                meeting = Store.CreateMeeting(
+                    title: meetingTitle,
+                    role: CurrentRole.ToApiString(),
+                    language: CurrentLanguage,
+                    adrDir: Adrs.AdrDir);
+            }
 
             ActiveMeetingId = meeting.Id;
-            LastSegmentCountSummarized = 0;
+            RecordingMeetingId = meeting.Id;
+            LastSegmentCountSummarized = Store.ListSegments(meeting.Id).Count;
+            _lastSummarizedByMeeting[meeting.Id] = LastSegmentCountSummarized;
 
             var mode = string.IsNullOrWhiteSpace(remoteMode)
                 ? Settings.AudioRemoteMode
@@ -235,7 +311,8 @@ public sealed class MeetingEngine : IDisposable
                 Type: "meeting_started",
                 Meeting: meeting,
                 Capture: CaptureInfo,
-                AdrCount: Adrs.Docs.Count);
+                AdrCount: Adrs.Docs.Count,
+                PreviousMeeting: prevMeeting);
 
             Broadcast(payload);
             return payload;
@@ -244,6 +321,181 @@ public sealed class MeetingEngine : IDisposable
         {
             _lifecycleGate.Release();
         }
+    }
+
+    /// <summary>
+    /// Seamless back-to-back session switch: completes the current recording session (optionally generating
+    /// its final minutes in the background in parallel) and routes live Teams audio to a new or target session
+    /// without tearing down the active audio capture stream.
+    /// </summary>
+    public async Task<MeetingStartedEvent> NextMeetingAsync(
+        string title = "",
+        RoleName? role = null,
+        string? language = null,
+        string? targetMeetingId = null,
+        bool generateMinutesForPrevious = true,
+        string? remoteMode = null,
+        string? processName = null,
+        int? targetPid = null,
+        string? remoteDevice = null,
+        string? micDevice = null,
+        bool enableMic = true,
+        CancellationToken cancellationToken = default)
+    {
+        await _lifecycleGate.WaitAsync(cancellationToken);
+        try
+        {
+            // If capture is not running yet, start normally.
+            if (!CaptureManager.IsRunning || _workerTask is null)
+            {
+                _lifecycleGate.Release();
+                try
+                {
+                    return await StartMeetingAsync(
+                        title: title,
+                        role: role,
+                        language: language,
+                        remoteMode: remoteMode,
+                        processName: processName,
+                        targetPid: targetPid,
+                        remoteDevice: remoteDevice,
+                        micDevice: micDevice,
+                        enableMic: enableMic,
+                        resumeMeetingId: targetMeetingId,
+                        generateMinutesForPrevious: generateMinutesForPrevious,
+                        cancellationToken: cancellationToken);
+                }
+                finally
+                {
+                    await _lifecycleGate.WaitAsync(cancellationToken);
+                }
+            }
+
+            var prevId = RecordingMeetingId ?? ActiveMeetingId;
+
+            // Flush any buffered speech into the previous meeting before switching target ID.
+            try
+            {
+                CaptureManager.FlushAll();
+                var deadline = DateTime.UtcNow.AddMilliseconds(350);
+                while (DateTime.UtcNow < deadline && CaptureManager.Chunks.TryPeek(out _))
+                {
+                    await Task.Delay(25, cancellationToken);
+                }
+            }
+            catch
+            {
+                // Non-fatal flush race.
+            }
+
+            MeetingRecord? prevMeeting = null;
+            if (!string.IsNullOrWhiteSpace(prevId) &&
+                !string.Equals(prevId, targetMeetingId, StringComparison.Ordinal))
+            {
+                var endedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0;
+                prevMeeting = Store.UpdateMeeting(prevId, status: "completed", endedAt: endedAt);
+            }
+
+            if (role.HasValue)
+            {
+                CurrentRole = role.Value;
+            }
+            if (!string.IsNullOrWhiteSpace(language))
+            {
+                CurrentLanguage = language.Trim();
+            }
+
+            MeetingRecord nextMeeting;
+            if (!string.IsNullOrWhiteSpace(targetMeetingId) &&
+                Store.GetMeeting(targetMeetingId.Trim()) is { } existingTarget)
+            {
+                var updatedTitle = string.IsNullOrWhiteSpace(title) ? existingTarget.Title : title.Trim();
+                nextMeeting = Store.UpdateMeeting(
+                    existingTarget.Id,
+                    title: updatedTitle,
+                    role: CurrentRole.ToApiString(),
+                    language: CurrentLanguage,
+                    status: "active",
+                    adrDir: Adrs.AdrDir) ?? existingTarget;
+            }
+            else
+            {
+                var nextTitle = string.IsNullOrWhiteSpace(title)
+                    ? $"Reunión Teams {DateTime.Now:yyyy-MM-dd HH:mm}"
+                    : title.Trim();
+
+                nextMeeting = Store.CreateMeeting(
+                    title: nextTitle,
+                    role: CurrentRole.ToApiString(),
+                    language: CurrentLanguage,
+                    adrDir: Adrs.AdrDir);
+            }
+
+            ActiveMeetingId = nextMeeting.Id;
+            RecordingMeetingId = nextMeeting.Id;
+            LastSegmentCountSummarized = Store.ListSegments(nextMeeting.Id).Count;
+            _lastSummarizedByMeeting[nextMeeting.Id] = LastSegmentCountSummarized;
+
+            if (generateMinutesForPrevious && prevMeeting is not null)
+            {
+                TriggerBackgroundFinalMinutes(prevMeeting.Id);
+            }
+
+            var payload = new MeetingStartedEvent(
+                Type: "meeting_started",
+                Meeting: nextMeeting,
+                Capture: CaptureInfo,
+                AdrCount: Adrs.Docs.Count,
+                PreviousMeeting: prevMeeting);
+
+            Broadcast(payload);
+            return payload;
+        }
+        finally
+        {
+            _lifecycleGate.Release();
+        }
+    }
+
+    private void TriggerBackgroundFinalMinutes(string meetingId)
+    {
+        if (string.IsNullOrWhiteSpace(meetingId) || !Llm.IsConfigured())
+        {
+            return;
+        }
+
+        if (Store.ListSegments(meetingId).Count == 0)
+        {
+            return;
+        }
+
+        if (!_backgroundMinutesJobs.TryAdd(meetingId, 1))
+        {
+            return;
+        }
+
+        Broadcast(new { type = "background_job", meeting_id = meetingId, kind = "final_minutes", status = "running" });
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await foreach (var _ in StreamActionAsync(ActionName.FinalMinutes, meetingId: meetingId))
+                {
+                    // StreamActionAsync persists final_minutes to SQLite and broadcasts the insight event.
+                }
+                Broadcast(new { type = "background_job", meeting_id = meetingId, kind = "final_minutes", status = "done" });
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogWarning(ex, "Background final minutes failed for meeting {MeetingId}", meetingId);
+                Broadcast(new { type = "background_job", meeting_id = meetingId, kind = "final_minutes", status = "error", error = ex.Message });
+            }
+            finally
+            {
+                _backgroundMinutesJobs.TryRemove(meetingId, out _);
+            }
+        });
     }
 
     public async Task<MeetingStoppedEvent> StopCaptureAsync(
@@ -326,17 +578,19 @@ public sealed class MeetingEngine : IDisposable
         _workerCts = null;
 
         CaptureInfo = new CaptureStatusInfo("stopped", null, []);
+        var targetStopId = RecordingMeetingId ?? ActiveMeetingId;
+        RecordingMeetingId = null;
         MeetingRecord? meeting = null;
-        if (!string.IsNullOrWhiteSpace(ActiveMeetingId))
+        if (!string.IsNullOrWhiteSpace(targetStopId))
         {
             if (markCompleted)
             {
                 var endedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0;
-                meeting = Store.UpdateMeeting(ActiveMeetingId, status: "completed", endedAt: endedAt);
+                meeting = Store.UpdateMeeting(targetStopId, status: "completed", endedAt: endedAt);
             }
             else
             {
-                meeting = Store.UpdateMeeting(ActiveMeetingId, status: "paused");
+                meeting = Store.UpdateMeeting(targetStopId, status: "paused");
             }
         }
 
@@ -400,17 +654,18 @@ public sealed class MeetingEngine : IDisposable
     public TranscriptSegment AddManualSegment(
         string text,
         string speaker = "Otros",
-        string channel = "manual")
+        string channel = "manual",
+        string? meetingId = null)
     {
-        var meetingId = EnsureActiveMeetingId();
+        var targetId = !string.IsNullOrWhiteSpace(meetingId) ? meetingId.Trim() : EnsureActiveMeetingId();
         var seg = Store.AddSegment(
-            meetingId: meetingId,
+            meetingId: targetId,
             speaker: string.IsNullOrWhiteSpace(speaker) ? "Otros" : speaker.Trim(),
             text: text.Trim(),
             channel: channel,
             language: CurrentLanguage);
 
-        Broadcast(new { type = "transcript", segment = seg });
+        Broadcast(new { type = "transcript", meeting_id = targetId, segment = seg });
         return seg;
     }
 
@@ -418,6 +673,7 @@ public sealed class MeetingEngine : IDisposable
         byte[] wavBytes,
         string speaker = "Otros",
         string channel = "remote",
+        string? meetingId = null,
         CancellationToken cancellationToken = default)
     {
         var res = await Stt.TranscribeAsync(wavBytes, language: CurrentLanguage, cancellationToken: cancellationToken);
@@ -427,16 +683,16 @@ public sealed class MeetingEngine : IDisposable
             return null;
         }
 
-        var meetingId = EnsureActiveMeetingId();
+        var targetId = !string.IsNullOrWhiteSpace(meetingId) ? meetingId.Trim() : EnsureActiveMeetingId();
         var seg = Store.AddSegment(
-            meetingId: meetingId,
+            meetingId: targetId,
             speaker: string.IsNullOrWhiteSpace(speaker) ? "Otros" : speaker.Trim(),
             text: text,
             channel: string.IsNullOrWhiteSpace(channel) ? "remote" : channel.Trim(),
             durationSec: res.DurationSec,
             language: res.Language);
 
-        Broadcast(new { type = "transcript", segment = seg });
+        Broadcast(new { type = "transcript", meeting_id = targetId, segment = seg });
         return seg;
     }
 
@@ -497,7 +753,7 @@ public sealed class MeetingEngine : IDisposable
                 content: fullText,
                 promptNote: userNote);
 
-            Broadcast(new { type = "insight", insight });
+            Broadcast(new { type = "insight", meeting_id = mid, insight });
         }
     }
 
@@ -759,6 +1015,10 @@ public sealed class MeetingEngine : IDisposable
 
     private string EnsureActiveMeetingId()
     {
+        if (!string.IsNullOrWhiteSpace(RecordingMeetingId))
+        {
+            return RecordingMeetingId;
+        }
         if (!string.IsNullOrWhiteSpace(ActiveMeetingId))
         {
             return ActiveMeetingId;
@@ -779,7 +1039,7 @@ public sealed class MeetingEngine : IDisposable
         {
             await foreach (var chunk in CaptureManager.Chunks.ReadAllAsync(cancellationToken))
             {
-                var meetingId = ActiveMeetingId;
+                var meetingId = RecordingMeetingId ?? ActiveMeetingId;
                 if (string.IsNullOrWhiteSpace(meetingId))
                 {
                     continue;
@@ -807,7 +1067,7 @@ public sealed class MeetingEngine : IDisposable
                         language: res.Language,
                         timestamp: chunk.Timestamp);
 
-                    Broadcast(new { type = "transcript", segment = seg });
+                    Broadcast(new { type = "transcript", meeting_id = meetingId, segment = seg });
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
@@ -816,7 +1076,7 @@ public sealed class MeetingEngine : IDisposable
                 catch (Exception ex)
                 {
                     _logger?.LogWarning(ex, "STT transcription error");
-                    Broadcast(new { type = "stt_error", error = ex.Message });
+                    Broadcast(new { type = "stt_error", meeting_id = meetingId, error = ex.Message });
                 }
             }
         }
@@ -834,14 +1094,15 @@ public sealed class MeetingEngine : IDisposable
             while (!cancellationToken.IsCancellationRequested)
             {
                 await Task.Delay(interval, cancellationToken);
-                var meetingId = ActiveMeetingId;
+                var meetingId = RecordingMeetingId ?? ActiveMeetingId;
                 if (string.IsNullOrWhiteSpace(meetingId) || !Llm.IsConfigured())
                 {
                     continue;
                 }
 
                 var segments = Store.ListSegments(meetingId);
-                if (segments.Count <= LastSegmentCountSummarized + 1)
+                var prevCount = _lastSummarizedByMeeting.GetOrAdd(meetingId, 0);
+                if (segments.Count <= prevCount + 1)
                 {
                     continue;
                 }
@@ -856,8 +1117,9 @@ public sealed class MeetingEngine : IDisposable
 
                     if (sb.Length > 0)
                     {
+                        _lastSummarizedByMeeting[meetingId] = segments.Count;
                         LastSegmentCountSummarized = segments.Count;
-                        Broadcast(new { type = "rolling_summary", content = sb.ToString() });
+                        Broadcast(new { type = "rolling_summary", meeting_id = meetingId, content = sb.ToString() });
                     }
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -897,7 +1159,8 @@ public sealed record MeetingStartedEvent(
     [property: JsonPropertyName("type")] string Type,
     [property: JsonPropertyName("meeting")] MeetingRecord Meeting,
     [property: JsonPropertyName("capture")] CaptureStatusInfo Capture,
-    [property: JsonPropertyName("adr_count")] int AdrCount);
+    [property: JsonPropertyName("adr_count")] int AdrCount,
+    [property: JsonPropertyName("previous_meeting")] MeetingRecord? PreviousMeeting = null);
 
 public sealed record MeetingStoppedEvent(
     [property: JsonPropertyName("type")] string Type,

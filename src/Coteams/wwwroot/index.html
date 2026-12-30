@@ -100,6 +100,22 @@
         </div>
 
         <div class="toolbar-group">
+          <button type="button" id="btn-next-session" class="mac-text-btn hidden" title="Cerrar esta reunión (generando su acta en segundo plano) y empezar la siguiente sin cortar audio">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M5 12h14" />
+              <path d="m13 6 6 6-6 6" />
+            </svg>
+            <span>Siguiente sesión</span>
+          </button>
+
+          <button type="button" id="btn-popout-meeting" class="mac-icon-btn" title="Abrir esta sesión en otra ventana en paralelo" aria-label="Abrir sesión en otra ventana" disabled>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M15 3h6v6" />
+              <path d="M10 14 21 3" />
+              <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+            </svg>
+          </button>
+
           <button type="button" id="btn-export" class="mac-text-btn" title="Exportar Markdown" disabled>
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
               <path d="M12 3v12m0 0-4-4m4 4 4-4" />
@@ -117,6 +133,14 @@
           </button>
         </div>
       </header>
+
+      <div id="live-elsewhere-bar" class="live-elsewhere-bar hidden" role="status">
+        <span class="live-elsewhere-info">
+          <span class="nav-live-dot" aria-hidden="true"></span>
+          <span id="live-elsewhere-text" class="truncate">Escuchando en otra sesión</span>
+        </span>
+        <button type="button" id="btn-jump-live" class="link-action">Ir a la sesión en vivo</button>
+      </div>
 
       <div id="alert-banner" class="alert-strip hidden" role="status"></div>
 

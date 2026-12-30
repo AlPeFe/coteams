@@ -325,6 +325,111 @@ public sealed class ApiE2ETests : IDisposable
         await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "test-done", CancellationToken.None);
     }
 
+    [Fact]
+    public async Task BackToBackAndParallelSessions_SwitchWithoutHijackingLiveRecording_AndGenerateBackgroundMinutes()
+    {
+        using var client = _factory.CreateClient();
+
+        // 1. Start Meeting A and add a transcript segment.
+        var startA = await client.PostAsJsonAsync("/api/meetings/start", new
+        {
+            title = "Reunión A",
+            role = "participant",
+            language = "es",
+            remote_mode = "mock",
+            enable_mic = false,
+        });
+        Assert.Equal(HttpStatusCode.OK, startA.StatusCode);
+        string meetingAId;
+        using (var doc = JsonDocument.Parse(await startA.Content.ReadAsStringAsync()))
+        {
+            meetingAId = doc.RootElement.GetProperty("meeting").GetProperty("id").GetString()!;
+        }
+
+        var segA = await client.PostAsJsonAsync("/api/transcript/manual", new
+        {
+            speaker = "Otros",
+            text = "En la reunión A acordamos revisar ADR-0001 el lunes.",
+        });
+        Assert.Equal(HttpStatusCode.OK, segA.StatusCode);
+
+        // 2. Back-to-back switch to Meeting B with automatic background final minutes for Meeting A.
+        _fakeLlm.NextTokens = ["## Acta final A\n- Revisar ADR-0001 el lunes."];
+        var nextB = await client.PostAsJsonAsync("/api/meetings/next", new
+        {
+            title = "Reunión B",
+            generate_minutes_previous = true,
+        });
+        Assert.Equal(HttpStatusCode.OK, nextB.StatusCode);
+
+        string meetingBId;
+        using (var doc = JsonDocument.Parse(await nextB.Content.ReadAsStringAsync()))
+        {
+            meetingBId = doc.RootElement.GetProperty("meeting").GetProperty("id").GetString()!;
+            Assert.NotEqual(meetingAId, meetingBId);
+            Assert.Equal("mock-ready", doc.RootElement.GetProperty("capture").GetProperty("status").GetString());
+            Assert.Equal("completed", doc.RootElement.GetProperty("previous_meeting").GetProperty("status").GetString());
+        }
+
+        // 3. View Meeting A while Meeting B is recording -> MUST NOT hijack recording_meeting_id!
+        string? minutesA = null;
+        for (var i = 0; i < 30; i++)
+        {
+            var viewA = await client.GetAsync($"/api/meetings/{meetingAId}");
+            Assert.Equal(HttpStatusCode.OK, viewA.StatusCode);
+            using var doc = JsonDocument.Parse(await viewA.Content.ReadAsStringAsync());
+            Assert.Equal(meetingBId, doc.RootElement.GetProperty("recording_meeting_id").GetString());
+            minutesA = doc.RootElement.GetProperty("meeting").GetProperty("final_minutes").GetString();
+            if (!string.IsNullOrWhiteSpace(minutesA))
+            {
+                break;
+            }
+            await Task.Delay(50);
+        }
+        Assert.Contains("Acta final A", minutesA);
+
+        // 4. Ingest live audio while user is inspecting Meeting A -> must land in Meeting B!
+        _fakeStt.NextText = "Audio en vivo perteneciente a la reunión B.";
+        var wavBytes = AudioResampler.Pcm16ToWavBytes(new short[1600], sampleRate: 16000, channels: 1);
+        using (var form = new MultipartFormDataContent())
+        {
+            var fileContent = new ByteArrayContent(wavBytes);
+            fileContent.Headers.ContentType = new MediaTypeHeaderValue("audio/wav");
+            form.Add(fileContent, "file", "clipB.wav");
+            var ingestB = await client.PostAsync("/api/audio/ingest", form);
+            Assert.Equal(HttpStatusCode.OK, ingestB.StatusCode);
+            using var doc = JsonDocument.Parse(await ingestB.Content.ReadAsStringAsync());
+            Assert.Equal(meetingBId, doc.RootElement.GetProperty("segment").GetProperty("meeting_id").GetString());
+        }
+
+        // 5. Create draft Meeting C in parallel without stopping Meeting B, then move live capture into Meeting C.
+        var draftC = await client.PostAsJsonAsync("/api/meetings", new { title = "Reunión C (preparada)" });
+        Assert.Equal(HttpStatusCode.OK, draftC.StatusCode);
+        string meetingCId;
+        using (var doc = JsonDocument.Parse(await draftC.Content.ReadAsStringAsync()))
+        {
+            meetingCId = doc.RootElement.GetProperty("meeting").GetProperty("id").GetString()!;
+        }
+
+        var statusMid = await client.GetAsync("/api/status");
+        using (var doc = JsonDocument.Parse(await statusMid.Content.ReadAsStringAsync()))
+        {
+            Assert.Equal(meetingBId, doc.RootElement.GetProperty("recording_meeting_id").GetString());
+        }
+
+        var switchC = await client.PostAsJsonAsync("/api/meetings/next", new
+        {
+            target_meeting_id = meetingCId,
+            generate_minutes_previous = false,
+        });
+        Assert.Equal(HttpStatusCode.OK, switchC.StatusCode);
+        using (var doc = JsonDocument.Parse(await switchC.Content.ReadAsStringAsync()))
+        {
+            Assert.Equal(meetingCId, doc.RootElement.GetProperty("meeting").GetProperty("id").GetString());
+            Assert.Equal("Reunión C (preparada)", doc.RootElement.GetProperty("meeting").GetProperty("title").GetString());
+        }
+    }
+
     private static async Task<string> PostSseActionAsync(HttpClient client, string action, string userNote, string meetingId)
     {
         var resp = await client.PostAsJsonAsync("/api/copilot/action", new

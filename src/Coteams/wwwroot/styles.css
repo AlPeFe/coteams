@@ -405,6 +405,39 @@ body {
   font-weight: 550;
 }
 
+.nav-live-dot {
+  position: relative;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex-shrink: 0;
+}
+
+.nav-live-dot::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+  border: 1.5px solid var(--accent);
+  opacity: 0;
+  animation: livePulseRing 2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.nav-meta-tag {
+  margin-left: auto;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent-ink);
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.nav-meta-tag.is-muted {
+  color: var(--ink-muted);
+  font-weight: 500;
+}
+
 .nav-adr-num {
   font-family: var(--font-mono);
   font-size: 11px;
@@ -589,6 +622,27 @@ body {
   background: var(--active-fill);
   color: var(--ink);
   font-weight: 550;
+}
+
+.live-elsewhere-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 16px;
+  background: var(--accent-tint);
+  border-bottom: 1px solid var(--hairline);
+  font-size: 12.5px;
+  color: var(--accent-ink);
+  flex-shrink: 0;
+}
+
+.live-elsewhere-info {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-weight: 500;
 }
 
 .alert-strip {

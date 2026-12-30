@@ -3,7 +3,9 @@
     role: "participant",
     language: "auto",
     listening: false,
-    activeMeetingId: null,
+    viewingMeetingId: null,
+    recordingMeetingId: null,
+    recordingMeetingTitle: "",
     activeView: "live",
     meetings: [],
     adrs: [],
@@ -11,7 +13,9 @@
     insights: [],
     seenSegmentIds: new Set(),
     seenInsightIds: new Set(),
-    streaming: false,
+    unreadByMeeting: {},
+    backgroundJobs: new Set(),
+    streamingMeetings: new Set(),
     startedAt: null,
     timerHandle: null,
     ws: null,
@@ -37,9 +41,14 @@
     btnTheme: $("btn-theme"),
     themeIcon: $("theme-icon"),
 
+    btnNextSession: $("btn-next-session"),
+    btnPopoutMeeting: $("btn-popout-meeting"),
     btnExport: $("btn-export"),
     btnToggleSession: $("btn-toggle-session"),
     btnToggleLabel: $("btn-toggle-label"),
+    liveElsewhereBar: $("live-elsewhere-bar"),
+    liveElsewhereText: $("live-elsewhere-text"),
+    btnJumpLive: $("btn-jump-live"),
     alertBanner: $("alert-banner"),
 
     meetingTitleInput: $("meeting-title-input"),
@@ -218,32 +227,58 @@
       clearInterval(state.timerHandle);
       state.timerHandle = null;
     }
+    const isViewingLive = state.listening && state.recordingMeetingId && state.recordingMeetingId === state.viewingMeetingId;
     if (!state.listening || !state.startedAt) {
       els.meetingTimer.classList.add("hidden");
       return;
     }
     const tick = () => {
       const elapsed = Math.max(0, Date.now() / 1000 - state.startedAt);
-      els.meetingTimer.textContent = formatElapsed(elapsed);
+      const formatted = formatElapsed(elapsed);
+      els.meetingTimer.textContent = formatted;
+      if (state.recordingMeetingId && state.recordingMeetingId !== state.viewingMeetingId) {
+        els.liveElsewhereText.textContent = `Escuchando en «${state.recordingMeetingTitle || "otra sesión"}» · ${formatted}`;
+      }
     };
     tick();
-    els.meetingTimer.classList.remove("hidden");
+    els.meetingTimer.classList.toggle("hidden", !isViewingLive);
     state.timerHandle = setInterval(tick, 1000);
   }
 
-  function updateRoleUI() {
-    const isParticipant = state.role === "participant";
-    els.roleTranscriber.classList.toggle("active", !isParticipant);
-    els.roleTranscriber.setAttribute("aria-pressed", String(!isParticipant));
-    els.roleParticipant.classList.toggle("active", isParticipant);
-    els.roleParticipant.setAttribute("aria-pressed", String(isParticipant));
-    els.sidebarAdrsGroup.classList.toggle("hidden", !isParticipant);
-    els.copilotHeading.textContent = isParticipant
-      ? "Listo para escuchar Microsoft Teams (Desktop o PWA) con contexto de ADRs."
-      : "Modo Transcriber · organizador neutro de reuniones (Desktop o PWA).";
-    document.querySelectorAll(".participant-only").forEach((el) => {
-      el.classList.toggle("hidden", !isParticipant);
-    });
+  function syncSessionControls() {
+    const isViewingLive = Boolean(
+      state.listening && state.recordingMeetingId && state.recordingMeetingId === state.viewingMeetingId
+    );
+    const isLiveElsewhere = Boolean(
+      state.listening && state.recordingMeetingId && state.recordingMeetingId !== state.viewingMeetingId
+    );
+
+    els.btnNextSession.classList.toggle("hidden", !state.listening);
+    els.btnPopoutMeeting.disabled = !state.viewingMeetingId;
+    els.btnExport.disabled = !state.viewingMeetingId;
+
+    els.liveElsewhereBar.classList.toggle("hidden", !isLiveElsewhere);
+    if (isLiveElsewhere) {
+      const liveMeeting = state.meetings.find((m) => m.id === state.recordingMeetingId);
+      if (liveMeeting?.title) state.recordingMeetingTitle = liveMeeting.title;
+      els.liveElsewhereText.textContent = `Escuchando en «${state.recordingMeetingTitle || "otra sesión"}»`;
+    }
+
+    if (isViewingLive) {
+      els.btnToggleSession.classList.add("is-live");
+      els.btnToggleLabel.textContent = "Detener";
+      els.btnToggleSession.title = "Detener escucha de Teams";
+    } else if (isLiveElsewhere) {
+      els.btnToggleSession.classList.remove("is-live");
+      els.btnToggleLabel.textContent = "Escuchar aquí";
+      els.btnToggleSession.title = "Cerrar la sesión anterior (con acta en segundo plano) y escuchar aquí";
+    } else {
+      els.btnToggleSession.classList.remove("is-live");
+      els.btnToggleLabel.textContent = "Escuchar";
+      els.btnToggleSession.title = "Iniciar escucha de Teams";
+    }
+
+    syncTimer();
   }
 
   function updateCaptureUI(capture) {
@@ -257,22 +292,26 @@
       status === "mock-ready";
 
     state.listening = isLive;
+    const isViewingLive = isLive && state.recordingMeetingId && state.recordingMeetingId === state.viewingMeetingId;
+
     els.capturePill.className =
       "meta-status " +
-      (isLive ? "status-live" : status.includes("unavailable") ? "status-warn" : "status-idle");
+      (isViewingLive ? "status-live" : status.includes("unavailable") ? "status-warn" : "status-idle");
 
-    if (isLive) {
+    if (isViewingLive) {
       els.captureText.textContent = status === "mock-ready" ? "Simulador activo" : "Escuchando Teams";
-      els.btnToggleSession.classList.add("is-live");
-      els.btnToggleLabel.textContent = "Detener";
+      if (!state.startedAt) state.startedAt = Date.now() / 1000;
+    } else if (isLive) {
+      els.captureText.textContent = "Consultando sesión";
       if (!state.startedAt) state.startedAt = Date.now() / 1000;
     } else {
       els.captureText.textContent = status.includes("unavailable") ? "Sin audio de Teams" : "En espera";
-      els.btnToggleSession.classList.remove("is-live");
-      els.btnToggleLabel.textContent = "Escuchar";
       state.startedAt = null;
+      state.recordingMeetingId = null;
     }
-    syncTimer();
+
+    syncSessionControls();
+    renderMeetings();
 
     if (capture?.warnings?.length) {
       showAlert(capture.warnings.join(" · "));
@@ -297,6 +336,21 @@
     els.btnToggleTranscript.setAttribute("aria-pressed", String(open));
   }
 
+  function updateRoleUI() {
+    const isParticipant = state.role === "participant";
+    els.roleTranscriber.classList.toggle("active", !isParticipant);
+    els.roleTranscriber.setAttribute("aria-pressed", String(!isParticipant));
+    els.roleParticipant.classList.toggle("active", isParticipant);
+    els.roleParticipant.setAttribute("aria-pressed", String(isParticipant));
+    els.sidebarAdrsGroup.classList.toggle("hidden", !isParticipant);
+    els.copilotHeading.textContent = isParticipant
+      ? "Listo para escuchar Microsoft Teams (Desktop o PWA) con contexto de ADRs."
+      : "Modo Transcriber · organizador neutro de reuniones (Desktop o PWA).";
+    document.querySelectorAll(".participant-only").forEach((el) => {
+      el.classList.toggle("hidden", !isParticipant);
+    });
+  }
+
   function renderMeetings() {
     if (!state.meetings.length) {
       els.meetingsList.innerHTML = '<li class="nav-empty">Sin reuniones</li>';
@@ -304,8 +358,18 @@
     }
     els.meetingsList.innerHTML = state.meetings
       .map((m) => {
-        const active = m.id === state.activeMeetingId ? "active" : "";
-        return `<li><button type="button" class="nav-row ${active}" data-meeting-id="${escapeHtml(m.id)}"><span class="truncate">${escapeHtml(m.title)}</span></button></li>`;
+        const active = m.id === state.viewingMeetingId ? "active" : "";
+        const isLive = m.id === state.recordingMeetingId && state.listening;
+        const isBgJob = state.backgroundJobs.has(m.id);
+        const unread = state.unreadByMeeting[m.id] || 0;
+        const dot = isLive ? '<span class="nav-live-dot" title="Escuchando en vivo"></span>' : "";
+        let tag = "";
+        if (isBgJob) {
+          tag = '<span class="nav-meta-tag is-muted">Acta...</span>';
+        } else if (unread > 0 && m.id !== state.viewingMeetingId) {
+          tag = `<span class="nav-meta-tag">+${unread}</span>`;
+        }
+        return `<li><button type="button" class="nav-row ${active}" data-meeting-id="${escapeHtml(m.id)}">${dot}<span class="truncate">${escapeHtml(m.title)}</span>${tag}</button></li>`;
       })
       .join("");
   }
@@ -400,7 +464,8 @@
   }
 
   function renderInsights(animateNew = false) {
-    const hasContent = state.insights.length > 0 || state.streaming;
+    const isStreamingHere = state.streamingMeetings.has(state.viewingMeetingId);
+    const hasContent = state.insights.length > 0 || isStreamingHere;
     els.canvasEmpty.classList.toggle("hidden", hasContent);
     els.insightsFeed.innerHTML = state.insights
       .map((ins, idx) => {
@@ -442,28 +507,56 @@
     els.adrDialog.showModal();
   }
 
+  function syncMeetingQueryParam(meetingId) {
+    try {
+      const url = new URL(location.href);
+      if (meetingId) url.searchParams.set("meeting", meetingId);
+      else url.searchParams.delete("meeting");
+      history.replaceState(null, "", url.toString());
+    } catch {
+      // Ignore history API restrictions.
+    }
+  }
+
   async function refreshMeetingsList() {
     const res = await fetch("/api/meetings");
     const data = await res.json();
     state.meetings = data.meetings || [];
+    if (data.recording_meeting_id !== undefined) {
+      state.recordingMeetingId = data.recording_meeting_id || null;
+      const liveM = state.meetings.find((m) => m.id === state.recordingMeetingId);
+      if (liveM) state.recordingMeetingTitle = liveM.title;
+    }
+    if (Array.isArray(data.background_jobs)) {
+      state.backgroundJobs = new Set(data.background_jobs);
+    }
     renderMeetings();
+    syncSessionControls();
   }
 
-  async function loadMeeting(meetingId) {
+  async function loadMeeting(meetingId, updateUrl = true) {
     const res = await fetch(`/api/meetings/${encodeURIComponent(meetingId)}`);
     if (!res.ok) return;
     const data = await res.json();
-    state.activeMeetingId = data.meeting.id;
+    state.viewingMeetingId = data.meeting.id;
+    state.unreadByMeeting[data.meeting.id] = 0;
+    if (data.recording_meeting_id !== undefined) {
+      state.recordingMeetingId = data.recording_meeting_id || null;
+    }
+    if (Array.isArray(data.background_jobs)) {
+      state.backgroundJobs = new Set(data.background_jobs);
+    }
     setMeetingTitle(data.meeting.title);
-    els.btnExport.disabled = false;
     state.segments = data.segments || [];
     state.insights = data.insights || [];
     markHistorySeen();
     els.activeResponseSlot.innerHTML = "";
+    if (updateUrl) syncMeetingQueryParam(data.meeting.id);
     renderMeetings();
     renderTranscript(false);
     renderInsights(false);
     updateNotesPanels(data.meeting);
+    syncSessionControls();
     els.frame.classList.remove("sidebar-open");
   }
 
@@ -474,21 +567,17 @@
     state.role = data.role;
     state.language = data.language;
     els.langSelect.value = data.language;
-    updateRoleUI();
-    updateCaptureUI(data.capture);
+    state.recordingMeetingId = data.recording_meeting_id || null;
+    state.recordingMeetingTitle = data.recording_meeting?.title || "";
+    state.backgroundJobs = new Set(data.background_jobs || []);
 
-    state.activeMeetingId = data.active_meeting?.id || null;
-    els.btnExport.disabled = !state.activeMeetingId;
-    if (data.active_meeting?.title) {
-      setMeetingTitle(data.active_meeting.title);
+    const requestedMeetingId = new URLSearchParams(location.search).get("meeting");
+    if (!state.viewingMeetingId) {
+      state.viewingMeetingId = requestedMeetingId || data.active_meeting?.id || null;
     }
 
-    state.segments = data.segments || [];
-    state.insights = data.insights || [];
-    markHistorySeen();
-    renderTranscript(false);
-    renderInsights(false);
-    updateNotesPanels(data.active_meeting);
+    updateRoleUI();
+    updateCaptureUI(data.capture);
 
     els.cfgAdrDir.value = data.adrs.dir || "./docs/adr";
     renderAdrs(data.adrs.items || []);
@@ -511,6 +600,21 @@
     }
 
     await refreshMeetingsList();
+
+    if (state.viewingMeetingId && state.viewingMeetingId !== data.active_meeting?.id) {
+      await loadMeeting(state.viewingMeetingId, false);
+    } else {
+      if (data.active_meeting?.title) {
+        setMeetingTitle(data.active_meeting.title);
+      }
+      state.segments = data.segments || [];
+      state.insights = data.insights || [];
+      markHistorySeen();
+      renderTranscript(false);
+      renderInsights(false);
+      updateNotesPanels(data.active_meeting);
+      syncSessionControls();
+    }
   }
 
   function detectLlmPreset(baseUrl) {
@@ -702,13 +806,11 @@
     els.cfgRemoteDevice.innerHTML = remOpts.join("");
   }
 
-  async function startFreshMeeting() {
+  function buildCapturePayload(extra = {}) {
     const selectedOpt = els.cfgProcessSelect.selectedOptions[0];
     const targetPid = els.cfgProcessSelect.value ? Number(els.cfgProcessSelect.value) : null;
     const procName = selectedOpt?.dataset?.name || undefined;
-
-    const payload = {
-      title: getMeetingTitle(),
+    return {
       role: state.role,
       language: state.language,
       adr_dir: els.cfgAdrDir.value.trim() || undefined,
@@ -718,7 +820,15 @@
       remote_device: els.cfgRemoteDevice.value,
       mic_device: els.cfgMicDevice.value,
       enable_mic: els.cfgEnableMic.checked,
+      ...extra,
     };
+  }
+
+  async function startFreshMeeting(resumeMeetingId = null) {
+    const payload = buildCapturePayload({
+      title: getMeetingTitle(),
+      meeting_id: resumeMeetingId,
+    });
 
     const res = await fetch("/api/meetings/start", {
       method: "POST",
@@ -726,46 +836,94 @@
       body: JSON.stringify(payload),
     });
     const data = await res.json();
-    state.activeMeetingId = data.meeting?.id || null;
-    if (data.meeting?.title) setMeetingTitle(data.meeting.title);
-    els.btnExport.disabled = !state.activeMeetingId;
-    state.segments = [];
-    state.insights = [];
-    markHistorySeen();
-    els.activeResponseSlot.innerHTML = "";
-    renderTranscript(false);
-    renderInsights(false);
-    updateNotesPanels(data.meeting);
+    const meeting = data.meeting;
+    state.recordingMeetingId = meeting?.id || null;
+    state.recordingMeetingTitle = meeting?.title || "";
+    state.viewingMeetingId = meeting?.id || null;
+    state.startedAt = Date.now() / 1000;
+    if (meeting?.title) setMeetingTitle(meeting.title);
+    syncMeetingQueryParam(state.viewingMeetingId);
+    if (!resumeMeetingId) {
+      state.segments = [];
+      state.insights = [];
+      markHistorySeen();
+      els.activeResponseSlot.innerHTML = "";
+      renderTranscript(false);
+      renderInsights(false);
+      updateNotesPanels(meeting);
+    }
+    updateCaptureUI(data.capture);
+    await refreshMeetingsList();
+  }
+
+  async function switchToNextSession(targetMeetingId = null, customTitle = "") {
+    const payload = buildCapturePayload({
+      title: customTitle,
+      target_meeting_id: targetMeetingId,
+      generate_minutes_previous: true,
+    });
+
+    const res = await fetch("/api/meetings/next", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    const meeting = data.meeting;
+    state.recordingMeetingId = meeting?.id || null;
+    state.recordingMeetingTitle = meeting?.title || "";
+    state.startedAt = Date.now() / 1000;
+    if (meeting?.id) {
+      await loadMeeting(meeting.id, true);
+    }
     updateCaptureUI(data.capture);
     await refreshMeetingsList();
   }
 
   async function toggleSession() {
     if (state.listening) {
+      if (state.recordingMeetingId && state.recordingMeetingId !== state.viewingMeetingId) {
+        // User is viewing another prepared/existing session and wants to move live capture here!
+        await switchToNextSession(state.viewingMeetingId, getMeetingTitle());
+        return;
+      }
+
       const res = await fetch("/api/meetings/stop", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ mark_completed: false }),
       });
       const data = await res.json();
+      state.recordingMeetingId = null;
       updateCaptureUI(data.capture);
+      await refreshMeetingsList();
       return;
     }
-    await startFreshMeeting();
+
+    // If viewing an existing empty draft session, record into it instead of duplicating.
+    const resumeId = state.viewingMeetingId && state.segments.length === 0 ? state.viewingMeetingId : null;
+    await startFreshMeeting(resumeId);
   }
 
   async function runCopilotAction(action, userNote = "") {
-    if (state.streaming) return;
+    const targetMeetingId = state.viewingMeetingId;
+    if (!targetMeetingId) {
+      showAlert("Inicia o selecciona una reunión primero.");
+      return;
+    }
+    if (state.streamingMeetings.has(targetMeetingId)) return;
+
     if (action !== "rolling_summary" && action !== "final_minutes") {
       setView("live");
     }
 
-    state.streaming = true;
-    els.canvasEmpty.classList.add("hidden");
+    state.streamingMeetings.add(targetMeetingId);
+    if (state.viewingMeetingId === targetMeetingId) {
+      els.canvasEmpty.classList.add("hidden");
+      els.activeResponseSlot.innerHTML = buildEntryHtml(action, "", Date.now() / 1000, true, true);
+    }
     let accumulated = "";
-    els.activeResponseSlot.innerHTML = buildEntryHtml(action, "", Date.now() / 1000, true, true);
     const activeBodyEl = () => els.activeResponseSlot.querySelector(".entry-body");
-    document.querySelectorAll(".quick-link").forEach((b) => (b.disabled = true));
 
     try {
       const resp = await fetch("/api/copilot/action", {
@@ -774,7 +932,7 @@
         body: JSON.stringify({
           action,
           user_note: userNote,
-          meeting_id: state.activeMeetingId,
+          meeting_id: targetMeetingId,
         }),
       });
 
@@ -793,20 +951,24 @@
           const payload = JSON.parse(line.slice(5).trim());
           if (payload.error) {
             showAlert(payload.error);
-            els.activeResponseSlot.innerHTML = "";
+            if (state.viewingMeetingId === targetMeetingId) {
+              els.activeResponseSlot.innerHTML = "";
+            }
           } else if (payload.token) {
             accumulated += payload.token;
-            const bodyEl = activeBodyEl();
-            if (bodyEl) {
-              bodyEl.innerHTML = renderRichText(accumulated);
-            } else {
-              els.activeResponseSlot.innerHTML = buildEntryHtml(action, accumulated, Date.now() / 1000, true, false);
+            if (state.viewingMeetingId === targetMeetingId) {
+              const bodyEl = activeBodyEl();
+              if (bodyEl) {
+                bodyEl.innerHTML = renderRichText(accumulated);
+              } else {
+                els.activeResponseSlot.innerHTML = buildEntryHtml(action, accumulated, Date.now() / 1000, true, false);
+              }
             }
           }
         }
       }
 
-      if (accumulated) {
+      if (accumulated && state.viewingMeetingId === targetMeetingId) {
         if (action === "rolling_summary") {
           els.rollingSummaryBody.classList.remove("muted-copy");
           els.rollingSummaryBody.innerHTML = renderRichText(accumulated);
@@ -816,14 +978,19 @@
           setView("notes");
         }
       }
-      els.activeResponseSlot.innerHTML = "";
+      if (state.viewingMeetingId === targetMeetingId) {
+        els.activeResponseSlot.innerHTML = "";
+      }
     } catch (err) {
       showAlert(String(err));
-      els.activeResponseSlot.innerHTML = "";
+      if (state.viewingMeetingId === targetMeetingId) {
+        els.activeResponseSlot.innerHTML = "";
+      }
     } finally {
-      state.streaming = false;
-      document.querySelectorAll(".quick-link").forEach((b) => (b.disabled = false));
-      renderInsights();
+      state.streamingMeetings.delete(targetMeetingId);
+      if (state.viewingMeetingId === targetMeetingId) {
+        renderInsights();
+      }
     }
   }
 
@@ -832,19 +999,61 @@
     const ws = new WebSocket(`${proto}//${location.host}/ws`);
     state.ws = ws;
 
-    ws.onmessage = (evt) => {
+    ws.onmessage = async (evt) => {
       const msg = JSON.parse(evt.data);
+      const msgMid = msg.meeting_id || msg.segment?.meeting_id || msg.insight?.meeting_id || msg.meeting?.id;
+
       if (msg.type === "transcript" && msg.segment) {
-        state.segments.push(msg.segment);
-        state.activeMeetingId = msg.segment.meeting_id;
-        els.btnExport.disabled = false;
-        renderTranscript(true);
+        if (!state.viewingMeetingId) {
+          state.viewingMeetingId = msgMid;
+          syncMeetingQueryParam(msgMid);
+        }
+        if (msgMid === state.viewingMeetingId) {
+          state.segments.push(msg.segment);
+          renderTranscript(true);
+        } else if (msgMid) {
+          state.unreadByMeeting[msgMid] = (state.unreadByMeeting[msgMid] || 0) + 1;
+          renderMeetings();
+        }
+        syncSessionControls();
       } else if (msg.type === "insight" && msg.insight) {
-        state.insights.unshift(msg.insight);
-        renderInsights(true);
+        if (msgMid === state.viewingMeetingId) {
+          state.insights.unshift(msg.insight);
+          renderInsights(true);
+          if (msg.insight.kind === "final_minutes") {
+            els.finalMinutesBody.classList.remove("muted-copy");
+            els.finalMinutesBody.innerHTML = renderRichText(msg.insight.content);
+          } else if (msg.insight.kind === "rolling_summary") {
+            els.rollingSummaryBody.classList.remove("muted-copy");
+            els.rollingSummaryBody.innerHTML = renderRichText(msg.insight.content);
+          }
+        }
       } else if (msg.type === "rolling_summary" && msg.content) {
-        els.rollingSummaryBody.classList.remove("muted-copy");
-        els.rollingSummaryBody.innerHTML = renderRichText(msg.content);
+        if (msgMid === state.viewingMeetingId) {
+          els.rollingSummaryBody.classList.remove("muted-copy");
+          els.rollingSummaryBody.innerHTML = renderRichText(msg.content);
+        }
+      } else if (msg.type === "meeting_started" && msg.meeting) {
+        state.recordingMeetingId = msg.meeting.id;
+        state.recordingMeetingTitle = msg.meeting.title;
+        updateCaptureUI(msg.capture);
+        await refreshMeetingsList();
+      } else if (msg.type === "meeting_stopped") {
+        state.recordingMeetingId = null;
+        updateCaptureUI(msg.capture);
+        await refreshMeetingsList();
+      } else if (msg.type === "meeting_created") {
+        await refreshMeetingsList();
+      } else if (msg.type === "background_job" && msgMid) {
+        if (msg.status === "running") {
+          state.backgroundJobs.add(msgMid);
+        } else {
+          state.backgroundJobs.delete(msgMid);
+          if (msg.status === "done" && msgMid === state.viewingMeetingId) {
+            await loadMeeting(msgMid, false);
+          }
+        }
+        renderMeetings();
       } else if (msg.type === "stt_error") {
         showAlert(`Error de transcripción: ${msg.error}`);
       } else if (msg.type === "adrs_reloaded") {
@@ -889,10 +1098,45 @@
     tab.addEventListener("click", () => setView(tab.dataset.view));
   });
 
-  els.btnNewMeeting.addEventListener("click", () => {
-    setMeetingTitle(`Reunión ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`);
-    els.meetingTitleInput.focus();
+  els.btnNewMeeting.addEventListener("click", async () => {
+    const defaultTitle = `Reunión ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+    const res = await fetch("/api/meetings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: defaultTitle,
+        role: state.role,
+        language: state.language,
+      }),
+    });
+    const data = await res.json();
+    if (data.meeting?.id) {
+      await loadMeeting(data.meeting.id, true);
+      await refreshMeetingsList();
+      els.meetingTitleInput.focus();
+    }
     els.frame.classList.remove("sidebar-open");
+  });
+
+  els.btnNextSession.addEventListener("click", async () => {
+    els.btnNextSession.disabled = true;
+    try {
+      await switchToNextSession(null, "");
+    } finally {
+      els.btnNextSession.disabled = false;
+    }
+  });
+
+  els.btnJumpLive.addEventListener("click", async () => {
+    if (state.recordingMeetingId) {
+      await loadMeeting(state.recordingMeetingId, true);
+    }
+  });
+
+  els.btnPopoutMeeting.addEventListener("click", () => {
+    if (!state.viewingMeetingId) return;
+    const url = `${location.origin}/?meeting=${encodeURIComponent(state.viewingMeetingId)}`;
+    window.open(url, "_blank", "noopener,width=980,height=740");
   });
 
   els.meetingTitleInput.addEventListener("keydown", (e) => {
@@ -904,12 +1148,15 @@
 
   els.meetingTitleInput.addEventListener("blur", async () => {
     const title = getMeetingTitle();
-    if (!state.activeMeetingId || !title) return;
-    await fetch(`/api/meetings/${encodeURIComponent(state.activeMeetingId)}`, {
+    if (!state.viewingMeetingId || !title) return;
+    await fetch(`/api/meetings/${encodeURIComponent(state.viewingMeetingId)}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ title }),
     });
+    if (state.viewingMeetingId === state.recordingMeetingId) {
+      state.recordingMeetingTitle = title;
+    }
     await refreshMeetingsList();
   });
 
@@ -946,12 +1193,19 @@
     const res = await fetch("/api/transcript/manual", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ speaker: els.manualSpeaker.value, text }),
+      body: JSON.stringify({
+        speaker: els.manualSpeaker.value,
+        text,
+        meeting_id: state.viewingMeetingId,
+      }),
     });
     const data = await res.json();
     if (data.segment) {
-      state.activeMeetingId = data.segment.meeting_id;
-      els.btnExport.disabled = false;
+      if (!state.viewingMeetingId) {
+        state.viewingMeetingId = data.segment.meeting_id;
+        syncMeetingQueryParam(state.viewingMeetingId);
+      }
+      syncSessionControls();
       await refreshMeetingsList();
     }
   });
@@ -992,8 +1246,8 @@
   });
 
   els.btnExport.addEventListener("click", () => {
-    if (!state.activeMeetingId) return;
-    window.location.href = `/api/meetings/${state.activeMeetingId}/export`;
+    if (!state.viewingMeetingId) return;
+    window.location.href = `/api/meetings/${state.viewingMeetingId}/export`;
   });
 
   async function openSettings(focusSection = null) {

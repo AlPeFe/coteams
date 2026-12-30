@@ -220,6 +220,9 @@ app.MapGet("/api/status", async (MeetingEngine eng, CancellationToken ct) =>
             audio_remote_device = eng.Settings.AudioRemoteDevice,
         },
         active_meeting = active,
+        recording_meeting_id = eng.RecordingMeetingId,
+        recording_meeting = eng.GetRecordingMeeting(),
+        background_jobs = eng.BackgroundMinutesJobs,
         segments,
         insights,
     };
@@ -262,7 +265,29 @@ app.MapGet("/api/adrs/{adrId}", (string adrId, MeetingEngine eng) =>
 app.MapGet("/api/meetings", (MeetingEngine eng) =>
 {
     var meetings = eng.Store.ListMeetings(limit: 40);
-    return Results.Json(new { meetings }, MeetingEngine.ApiJsonOptions);
+    return Results.Json(new
+    {
+        meetings,
+        recording_meeting_id = eng.RecordingMeetingId,
+        background_jobs = eng.BackgroundMinutesJobs,
+    }, MeetingEngine.ApiJsonOptions);
+});
+
+app.MapPost("/api/meetings", async (HttpContext ctx, MeetingEngine eng, CancellationToken ct) =>
+{
+    var req = await ReadOptionalJsonAsync<CreateMeetingRequest>(ctx.Request, ct) ?? new CreateMeetingRequest();
+    RoleName? parsedRole = null;
+    if (!string.IsNullOrWhiteSpace(req.Role) && EnumApiExtensions.TryParseRole(req.Role, out var r))
+    {
+        parsedRole = r;
+    }
+
+    var meeting = eng.CreateDraftMeeting(
+        title: req.Title ?? "",
+        role: parsedRole,
+        language: req.Language,
+        adrDir: req.AdrDir);
+    return Results.Json(new { meeting }, MeetingEngine.ApiJsonOptions);
 });
 
 app.MapPatch("/api/meetings/{id}", (string id, RenameMeetingRequest req, MeetingEngine eng) =>
@@ -289,10 +314,17 @@ app.MapGet("/api/meetings/{id}", (string id, MeetingEngine eng) =>
         return Results.Json(new { detail = "Reunión no encontrada" }, MeetingEngine.ApiJsonOptions, statusCode: 404);
     }
 
-    eng.ActiveMeetingId = m.Id;
+    // Never hijack a live recording when inspecting another meeting in parallel.
+    if (string.IsNullOrWhiteSpace(eng.RecordingMeetingId))
+    {
+        eng.ActiveMeetingId = m.Id;
+    }
+
     return Results.Json(new
     {
         meeting = m,
+        recording_meeting_id = eng.RecordingMeetingId,
+        background_jobs = eng.BackgroundMinutesJobs,
         segments = eng.Store.ListSegments(m.Id),
         insights = eng.Store.ListInsights(m.Id),
     }, MeetingEngine.ApiJsonOptions);
@@ -317,6 +349,39 @@ app.MapPost("/api/meetings/start", async (HttpContext ctx, MeetingEngine eng, Ca
         role: parsedRole,
         language: req.Language,
         adrDir: req.AdrDir,
+        remoteMode: req.RemoteMode,
+        processName: req.ProcessName,
+        targetPid: req.TargetPid,
+        remoteDevice: req.RemoteDevice,
+        micDevice: req.MicDevice,
+        enableMic: req.EnableMic ?? true,
+        resumeMeetingId: req.MeetingId,
+        generateMinutesForPrevious: req.GenerateMinutesForPrevious ?? false,
+        cancellationToken: ct);
+
+    return Results.Json(payload, MeetingEngine.ApiJsonOptions);
+});
+
+app.MapPost("/api/meetings/next", async (HttpContext ctx, MeetingEngine eng, CancellationToken ct) =>
+{
+    var req = await ReadOptionalJsonAsync<NextMeetingRequest>(ctx.Request, ct) ?? new NextMeetingRequest();
+
+    RoleName? parsedRole = null;
+    if (!string.IsNullOrWhiteSpace(req.Role))
+    {
+        if (!EnumApiExtensions.TryParseRole(req.Role, out var r))
+        {
+            return Results.Json(new { detail = $"Rol inválido: {req.Role}" }, MeetingEngine.ApiJsonOptions, statusCode: 400);
+        }
+        parsedRole = r;
+    }
+
+    var payload = await eng.NextMeetingAsync(
+        title: req.Title ?? "",
+        role: parsedRole,
+        language: req.Language,
+        targetMeetingId: req.TargetMeetingId,
+        generateMinutesForPrevious: req.GenerateMinutesForPrevious ?? true,
         remoteMode: req.RemoteMode,
         processName: req.ProcessName,
         targetPid: req.TargetPid,
@@ -427,7 +492,10 @@ app.MapPost("/api/transcript/manual", (ManualSegmentRequest req, MeetingEngine e
         return Results.Json(new { detail = "Texto vacío" }, MeetingEngine.ApiJsonOptions, statusCode: 400);
     }
 
-    var seg = eng.AddManualSegment(req.Text, speaker: string.IsNullOrWhiteSpace(req.Speaker) ? "Otros" : req.Speaker);
+    var seg = eng.AddManualSegment(
+        req.Text,
+        speaker: string.IsNullOrWhiteSpace(req.Speaker) ? "Otros" : req.Speaker,
+        meetingId: req.MeetingId);
     return Results.Json(new { segment = seg }, MeetingEngine.ApiJsonOptions);
 });
 
@@ -451,6 +519,9 @@ app.MapPost("/api/audio/ingest", async (HttpRequest request, MeetingEngine eng, 
     var channel = form.TryGetValue("channel", out var chVal) && !string.IsNullOrWhiteSpace(chVal)
         ? chVal.ToString()
         : "remote";
+    var meetingId = form.TryGetValue("meeting_id", out var midVal) && !string.IsNullOrWhiteSpace(midVal)
+        ? midVal.ToString()
+        : null;
 
     await using var ms = new MemoryStream((int)Math.Min(file.Length, int.MaxValue));
     await file.CopyToAsync(ms, ct);
@@ -460,7 +531,7 @@ app.MapPost("/api/audio/ingest", async (HttpRequest request, MeetingEngine eng, 
         return Results.Json(new { detail = "Archivo de audio vacío" }, MeetingEngine.ApiJsonOptions, statusCode: 400);
     }
 
-    var seg = await eng.IngestWavBytesAsync(wavBytes, speaker: speaker, channel: channel, cancellationToken: ct);
+    var seg = await eng.IngestWavBytesAsync(wavBytes, speaker: speaker, channel: channel, meetingId: meetingId, cancellationToken: ct);
     return Results.Json(new { segment = seg }, MeetingEngine.ApiJsonOptions);
 }).DisableAntiforgery();
 
@@ -710,6 +781,12 @@ sealed class MeetingEngineHostedService(MeetingEngine engine) : IHostedService
     public Task StopAsync(CancellationToken cancellationToken) => engine.ShutdownAsync(cancellationToken);
 }
 
+sealed record CreateMeetingRequest(
+    [property: JsonPropertyName("title")] string? Title = "",
+    [property: JsonPropertyName("role")] string? Role = null,
+    [property: JsonPropertyName("language")] string? Language = null,
+    [property: JsonPropertyName("adr_dir")] string? AdrDir = null);
+
 sealed record RenameMeetingRequest(
     [property: JsonPropertyName("title")] string? Title);
 
@@ -718,6 +795,21 @@ sealed record StartMeetingRequest(
     [property: JsonPropertyName("role")] string? Role = null,
     [property: JsonPropertyName("language")] string? Language = null,
     [property: JsonPropertyName("adr_dir")] string? AdrDir = null,
+    [property: JsonPropertyName("remote_mode")] string? RemoteMode = null,
+    [property: JsonPropertyName("process_name")] string? ProcessName = null,
+    [property: JsonPropertyName("target_pid")] int? TargetPid = null,
+    [property: JsonPropertyName("remote_device")] string? RemoteDevice = null,
+    [property: JsonPropertyName("mic_device")] string? MicDevice = null,
+    [property: JsonPropertyName("enable_mic")] bool? EnableMic = true,
+    [property: JsonPropertyName("meeting_id")] string? MeetingId = null,
+    [property: JsonPropertyName("generate_minutes_previous")] bool? GenerateMinutesForPrevious = false);
+
+sealed record NextMeetingRequest(
+    [property: JsonPropertyName("title")] string? Title = "",
+    [property: JsonPropertyName("role")] string? Role = null,
+    [property: JsonPropertyName("language")] string? Language = null,
+    [property: JsonPropertyName("target_meeting_id")] string? TargetMeetingId = null,
+    [property: JsonPropertyName("generate_minutes_previous")] bool? GenerateMinutesForPrevious = true,
     [property: JsonPropertyName("remote_mode")] string? RemoteMode = null,
     [property: JsonPropertyName("process_name")] string? ProcessName = null,
     [property: JsonPropertyName("target_pid")] int? TargetPid = null,
@@ -739,7 +831,8 @@ sealed record AdrReloadRequest(
 
 sealed record ManualSegmentRequest(
     [property: JsonPropertyName("speaker")] string? Speaker = "Otros",
-    [property: JsonPropertyName("text")] string? Text = "");
+    [property: JsonPropertyName("text")] string? Text = "",
+    [property: JsonPropertyName("meeting_id")] string? MeetingId = null);
 
 sealed record CopilotActionRequest(
     [property: JsonPropertyName("action")] string? Action,
