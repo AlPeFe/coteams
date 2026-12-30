@@ -173,7 +173,7 @@
                 <div id="setup-stt-row" class="setup-row hidden">
                   <div class="setup-row-copy">
                     <strong>Transcripción local</strong>
-                    <span id="setup-stt-desc">¿Descargar el modelo de voz por defecto (Cohere Transcribe 2 Nano · ~482 MB)?</span>
+                    <span id="setup-stt-desc">¿Descargar el modelo de voz por defecto (Cohere Transcribe 2 Nano Q5_K · ~339 MB)?</span>
                   </div>
                   <div class="setup-row-actions">
                     <button type="button" id="btn-prompt-download-stt" class="mac-save-btn">Descargar modelo</button>
@@ -367,7 +367,7 @@
           <label class="pref-field">
             <span>Proveedor de transcripción</span>
             <select id="cfg-stt-preset" class="pref-input">
-              <option value="local">Local · Cohere Transcribe 2 Nano (CrispASR)</option>
+              <option value="local">Local · CrispASR (Cohere Nano / Parakeet v3)</option>
               <option value="openai">OpenAI · Whisper / gpt-4o-mini-transcribe</option>
               <option value="mistral">Mistral · Voxtral</option>
               <option value="groq">Groq · Whisper Large v3 Turbo</option>
@@ -375,11 +375,13 @@
             </select>
           </label>
           <label class="pref-field" id="stt-quant-field">
-            <span>Modelo local por defecto</span>
+            <span>Modelo local (CrispASR)</span>
             <select id="cfg-stt-quant" class="pref-input">
-              <option value="q8_0">Cohere Nano Q8_0 · Recomendado (~482 MB)</option>
-              <option value="q5_k">Cohere Nano Q5_K · Ligero (~339 MB)</option>
-              <option value="q4_k">Cohere Nano Q4_K · Mínimo (~284 MB)</option>
+              <option value="cohere-q5_k">Cohere Nano Q5_K · Recomendado (~339 MB)</option>
+              <option value="cohere-q8_0">Cohere Nano Q8_0 · Máxima precisión (~504 MB)</option>
+              <option value="cohere-q4_k">Cohere Nano Q4_K · Mínimo (~283 MB)</option>
+              <option value="parakeet-v3-q8_0">Parakeet v3 Q8_0 · 4× más rápido · 25 idiomas UE (~674 MB)</option>
+              <option value="parakeet-v3-q5_0">Parakeet v3 Q5_0 · Rápido y ligero · 25 idiomas UE (~470 MB)</option>
             </select>
           </label>
         </div>

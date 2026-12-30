@@ -17,14 +17,14 @@ public sealed class AppSettings
     public double LlmTemperature { get; set; } = 0.25;
     public int LlmMaxTokens { get; set; } = 1200;
 
-    // Local STT (CrispASR serving Cohere Transcribe 2 Nano GGUF)
+    // Local STT (CrispASR serving Cohere Transcribe 2 Nano or Parakeet v3 GGUF)
     public string SttUrl { get; set; } = "http://127.0.0.1:8081";
     public string SttApiKey { get; set; } = "";
-    public string SttModel { get; set; } = "cohere-transcribe-2-nano-q8_0.gguf";
+    public string SttModel { get; set; } = "cohere-transcribe-2-nano-q5_k.gguf";
     public string SttLanguage { get; set; } = "auto";
     public string SttTranscriptMode { get; set; } = "clean"; // "clean" | "verbatim"
     public string CrispAsrBin { get; set; } = "";
-    public string CrispAsrModelPath { get; set; } = "./models/cohere-transcribe-2-nano-q8_0.gguf";
+    public string CrispAsrModelPath { get; set; } = "./models/cohere-transcribe-2-nano-q5_k.gguf";
     public int CrispAsrThreads { get; set; } = 4;
     public bool CrispAsrAutoStart { get; set; } = true;
 
@@ -211,11 +211,11 @@ public sealed class AppSettings
 
             SttUrl = GetNonEmptyString("STT_URL", "http://127.0.0.1:8081").TrimEnd('/'),
             SttApiKey = GetString("STT_API_KEY", ""),
-            SttModel = GetNonEmptyString("STT_MODEL", "cohere-transcribe-2-nano-q8_0.gguf"),
+            SttModel = GetNonEmptyString("STT_MODEL", "cohere-transcribe-2-nano-q5_k.gguf"),
             SttLanguage = GetNonEmptyString("STT_LANGUAGE", "auto"),
             SttTranscriptMode = transcriptMode,
             CrispAsrBin = GetString("CRISPASR_BIN", ""),
-            CrispAsrModelPath = GetNonEmptyString("CRISPASR_MODEL_PATH", "./models/cohere-transcribe-2-nano-q8_0.gguf"),
+            CrispAsrModelPath = GetNonEmptyString("CRISPASR_MODEL_PATH", "./models/cohere-transcribe-2-nano-q5_k.gguf"),
             CrispAsrThreads = GetInt("CRISPASR_THREADS", 4, 1, 64),
             CrispAsrAutoStart = GetBool("CRISPASR_AUTO_START", true),
 

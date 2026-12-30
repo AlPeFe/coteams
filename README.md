@@ -21,7 +21,7 @@
 Most meeting assistants join the call as a visible bot or stream system audio to third-party cloud transcribers. Coteams runs locally on Windows and Linux laptops without a dedicated GPU (tested on AMD Ryzen 5 PRO) inside a single .NET 10 runtime.
 
 - **Bot-free per-process capture (Desktop & PWA).** On Windows 10/11, native WASAPI Process Loopback (`ActivateAudioInterfaceAsync` with `PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE`) captures audio from either native `ms-teams.exe` or a Microsoft Teams Browser PWA window (Edge, Chrome, Brave, Firefox) into a `Remote` (`Otros`) channel. On Linux—where Microsoft Teams runs as a browser PWA—PipeWire (`pw-record`) or PulseAudio (`parec`) isolates the specific Teams PWA `sink-input` stream so other browser tabs do not bleed in. Your microphone records in parallel on a `Local` (`Yo`) channel for clean two-channel diarization.
-- **Configurable speech-to-text (local default or external API).** Out of the box, audio chunks of 4 to 12 seconds are segmented with Silero VAD v5 ONNX (`Microsoft.ML.OnnxRuntime`, with an RMS fallback) and transcribed locally by [CrispASR](https://github.com/CrispStrobe/CrispASR) running `Cohere Transcribe 2 Nano` (450M GGUF). If the local model is not yet installed, Coteams prompts inside the app to download it with one click, or lets you switch to an external OpenAI-compatible STT API (OpenAI Whisper, Mistral Voxtral, Groq, or custom) from Settings.
+- **Configurable speech-to-text (local default or external API).** Out of the box, audio chunks of 4 to 12 seconds are segmented with Silero VAD v5 ONNX (`Microsoft.ML.OnnxRuntime`, with an RMS fallback) and transcribed locally by [CrispASR](https://github.com/CrispStrobe/CrispASR) running `Cohere Transcribe 2 Nano Q5_K` (~339 MB, best accuracy on dev jargon, meetings, calls, and Spanish). From Settings you can also download and switch to **NVIDIA Parakeet TDT 0.6B v3** (4× faster on CPU, 25 European languages) or an external OpenAI-compatible STT API (OpenAI Whisper, Mistral Voxtral, Groq, or custom).
 - **In-app LLM provider setup & dual switchable roles.** Configure OpenCode, Mistral, OpenAI, DeepSeek, Ollama, or any OpenAI-compatible endpoint directly in Settings (persisted to `.env`). Switch between `Transcriber` and `Participant` mid-meeting. `Transcriber` produces rolling summaries every 3 minutes, drafts short replies for Teams chat, and exports Markdown minutes. `Participant` loads your local Architecture Decision Records (`*.md`) and cites `ADR-XXXX` IDs to rebut weak claims, give technical opinions, flag architectural drift, and propose new ADRs.
 
 ## Interface preview
@@ -56,11 +56,12 @@ flowchart LR
 Requirements: Windows 10/11 (20H1 or later) and [.NET 10 SDK](https://dotnet.microsoft.com/download).
 
 ```powershell
-# 1. Download CrispASR (CPU AVX2) + Cohere Transcribe 2 Nano Q8_0 (~504 MB) + Silero VAD + publish Release binary
+# 1. Download CrispASR (CPU AVX2) + Cohere Transcribe 2 Nano Q5_K (~339 MB) + Silero VAD + publish Release binary
 .\scripts\setup.ps1
 
-# Optional: use Vulkan (AMD Radeon iGPU) or a smaller quantization (~339 MB)
-.\scripts\setup.ps1 -Backend vulkan -Quant q5_k
+# Optional: use Vulkan (AMD Radeon iGPU), Q8_0 (~504 MB), or Parakeet v3 (~674 MB, 4x faster, 25 EU languages)
+.\scripts\setup.ps1 -Backend vulkan -Quant q8_0
+.\scripts\setup.ps1 -Model parakeet -Quant q8_0
 
 # 2. Configure your OpenAI-compatible LLM provider and ADR folder in .env
 notepad .env
@@ -76,11 +77,12 @@ Requirements: [.NET 10 SDK](https://dotnet.microsoft.com/download), `curl`, and 
 ```bash
 chmod +x scripts/setup.sh scripts/start.sh
 
-# 1. Download CrispASR + Cohere Transcribe 2 Nano Q8_0 + Silero VAD + publish Release binary
+# 1. Download CrispASR + Cohere Transcribe 2 Nano Q5_K (~339 MB) + Silero VAD + publish Release binary
 ./scripts/setup.sh
 
-# Optional: choose backend (auto | cpu | avx512 | vulkan) and quantization (q8_0 | q5_k | q4_k)
-./scripts/setup.sh --backend auto --quant q8_0
+# Optional: choose backend (auto | cpu | avx512 | vulkan), model (cohere | parakeet), and quantization
+./scripts/setup.sh --backend auto --model cohere --quant q5_k
+./scripts/setup.sh --model parakeet --quant q8_0
 
 # 2. Configure your LLM provider and ADR folder in .env
 $EDITOR .env
@@ -144,10 +146,10 @@ You can configure both **STT** (local Cohere Transcribe 2 Nano with one-click in
 | `LLM_DEEP_MODEL` | *(empty)* | Optional heavier model for final minutes (`F5`). Falls back to `LLM_MODEL`. |
 | `STT_URL` | `http://127.0.0.1:8081` | Local CrispASR server or external OpenAI-compatible `/v1` STT endpoint. |
 | `STT_API_KEY` | *(empty)* | Optional Bearer token when using an external STT API (OpenAI, Mistral, Groq). |
-| `STT_MODEL` | `cohere-transcribe-2-nano-q8_0.gguf` | Local GGUF filename or remote STT model ID (e.g. `gpt-4o-mini-transcribe`, `voxtral-mini-latest`). |
+| `STT_MODEL` | `cohere-transcribe-2-nano-q5_k.gguf` | Local GGUF filename (`cohere-transcribe-2-nano-q5_k.gguf`, `parakeet-tdt-0.6b-v3-q8_0.gguf`) or remote STT model ID. |
 | `STT_LANGUAGE` | `auto` | Spoken language hint (`auto`, `es`, `en`, `fr`, `de`, `pt`, `it`). |
 | `STT_TRANSCRIPT_MODE` | `clean` | `clean` strips filler words; `verbatim` keeps raw phrasing. |
-| `CRISPASR_MODEL_PATH` | `./models/cohere-transcribe-2-nano-q8_0.gguf` | Local GGUF model path managed by setup scripts or in-app downloader. |
+| `CRISPASR_MODEL_PATH` | `./models/cohere-transcribe-2-nano-q5_k.gguf` | Local GGUF model path managed by setup scripts or in-app downloader. |
 | `CRISPASR_THREADS` | `4` | CPU worker threads for CrispASR. |
 | `TEAMS_PROCESS_NAME` | `auto` | `auto` detects Microsoft Teams Desktop (`ms-teams.exe`) and Teams PWA (Edge/Chrome/Brave/Firefox) on Windows & Linux. |
 | `AUDIO_REMOTE_MODE` | `process` | Remote capture source: `process`, `device` (VB-Cable or monitor), or `mock`. |

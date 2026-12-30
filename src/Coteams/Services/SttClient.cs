@@ -28,7 +28,7 @@ public sealed class SttClient : ISttClient
     public SttClient(
         string baseUrl = "http://127.0.0.1:8081",
         string apiKey = "",
-        string model = "cohere-transcribe-2-nano-q8_0.gguf",
+        string model = "cohere-transcribe-2-nano-q5_k.gguf",
         double timeoutSec = 60.0,
         HttpMessageHandler? handler = null)
     {
@@ -44,7 +44,7 @@ public sealed class SttClient : ISttClient
         HttpClient httpClient,
         string baseUrl = "http://127.0.0.1:8081",
         string apiKey = "",
-        string model = "cohere-transcribe-2-nano-q8_0.gguf")
+        string model = "cohere-transcribe-2-nano-q5_k.gguf")
     {
         _http = httpClient;
         _baseUrl = baseUrl.Trim().TrimEnd('/');

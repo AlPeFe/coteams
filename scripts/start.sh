@@ -42,7 +42,7 @@ fi
 APP_HOST="${APP_HOST:-127.0.0.1}"
 APP_PORT="${APP_PORT:-8765}"
 STT_URL="${STT_URL:-http://127.0.0.1:8081}"
-CRISPASR_MODEL_PATH="${CRISPASR_MODEL_PATH:-./models/cohere-transcribe-2-nano-q8_0.gguf}"
+CRISPASR_MODEL_PATH="${CRISPASR_MODEL_PATH:-./models/cohere-transcribe-2-nano-q5_k.gguf}"
 CRISPASR_THREADS="${CRISPASR_THREADS:-4}"
 STT_TRANSCRIPT_MODE="${STT_TRANSCRIPT_MODE:-clean}"
 CRISPASR_LOG="${XDG_RUNTIME_DIR:-/tmp}/coteams-crispasr.log"

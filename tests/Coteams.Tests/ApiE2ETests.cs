@@ -169,6 +169,11 @@ public sealed class ApiE2ETests : IDisposable
 
         Assert.True(root.GetProperty("stt").GetProperty("ok").GetBoolean());
         Assert.Equal("local", root.GetProperty("stt_config").GetProperty("mode").GetString());
+        var catalog = root.GetProperty("stt_config").GetProperty("local").GetProperty("catalog");
+        Assert.True(catalog.GetArrayLength() >= 5);
+        Assert.Equal("cohere-q5_k", catalog[0].GetProperty("id").GetString());
+        Assert.True(catalog[0].GetProperty("is_default").GetBoolean());
+        Assert.Contains(catalog.EnumerateArray(), m => m.GetProperty("id").GetString() == "parakeet-v3-q8_0");
         Assert.True(root.GetProperty("llm").GetProperty("configured").GetBoolean());
         Assert.True(root.GetProperty("adrs").GetProperty("count").GetInt32() >= 4);
         Assert.Equal("participant", root.GetProperty("role").GetString());

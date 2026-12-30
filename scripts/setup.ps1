@@ -4,7 +4,8 @@
     CrispASR (CPU AVX2 o Vulkan AMD Radeon) + Cohere Transcribe 2 Nano GGUF + Silero VAD + compilación .NET C#.
 .EXAMPLE
     .\scripts\setup.ps1
-    .\scripts\setup.ps1 -Backend vulkan -Quant q8_0
+    .\scripts\setup.ps1 -Backend vulkan -Quant q5_k
+    .\scripts\setup.ps1 -Model parakeet -Quant q8_0
     .\scripts\setup.ps1 -DryRun
 #>
 [CmdletBinding()]
@@ -12,8 +13,11 @@ param(
     [ValidateSet("cpu", "vulkan", "cpu-legacy")]
     [string]$Backend = "cpu",
 
-    [ValidateSet("q8_0", "q5_k", "q4_k")]
-    [string]$Quant = "q8_0",
+    [ValidateSet("cohere", "parakeet")]
+    [string]$Model = "cohere",
+
+    [ValidateSet("", "q5_k", "q8_0", "q4_k", "q5_0")]
+    [string]$Quant = "",
 
     [switch]$SkipModel,
     [switch]$DryRun
@@ -30,8 +34,15 @@ $AssetName = switch ($Backend) {
     default      { "crispasr-windows-x86_64-cpu.zip" }
 }
 $CrispUrl = "https://github.com/CrispStrobe/CrispASR/releases/download/$CrispVersion/$AssetName"
-$ModelFile = "cohere-transcribe-2-nano-$Quant.gguf"
-$ModelUrl = "https://huggingface.co/cstr/cohere-transcribe-2.0-nano-GGUF/resolve/main/$ModelFile"
+if ($Model -eq "parakeet") {
+    $ResolvedQuant = if ([string]::IsNullOrWhiteSpace($Quant)) { "q8_0" } else { $Quant }
+    $ModelFile = "parakeet-tdt-0.6b-v3-$ResolvedQuant.gguf"
+    $ModelUrl = "https://huggingface.co/cstr/parakeet-tdt-0.6b-v3-GGUF/resolve/main/$ModelFile"
+} else {
+    $ResolvedQuant = if ([string]::IsNullOrWhiteSpace($Quant)) { "q5_k" } else { $Quant }
+    $ModelFile = "cohere-transcribe-2-nano-$ResolvedQuant.gguf"
+    $ModelUrl = "https://huggingface.co/cstr/cohere-transcribe-2.0-nano-GGUF/resolve/main/$ModelFile"
+}
 $SileroUrl = "https://github.com/snakers4/silero-vad/raw/master/src/silero_vad/data/silero_vad.onnx"
 
 $DotnetCmd = Get-Command dotnet -ErrorAction SilentlyContinue

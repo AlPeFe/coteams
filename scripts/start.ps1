@@ -30,7 +30,7 @@ if (Test-Path ".env") {
 $AppHost = if ($env:APP_HOST) { $env:APP_HOST } else { "127.0.0.1" }
 $AppPort = if ($env:APP_PORT) { $env:APP_PORT } else { "8765" }
 $SttUrl  = if ($env:STT_URL)  { $env:STT_URL }  else { "http://127.0.0.1:8081" }
-$ModelPath = if ($env:CRISPASR_MODEL_PATH) { $env:CRISPASR_MODEL_PATH } else { ".\models\cohere-transcribe-2-nano-q8_0.gguf" }
+$ModelPath = if ($env:CRISPASR_MODEL_PATH) { $env:CRISPASR_MODEL_PATH } else { ".\models\cohere-transcribe-2-nano-q5_k.gguf" }
 $Threads = if ($env:CRISPASR_THREADS) { $env:CRISPASR_THREADS } else { "4" }
 $TranscriptMode = if ($env:STT_TRANSCRIPT_MODE) { $env:STT_TRANSCRIPT_MODE } else { "clean" }
 

@@ -6,6 +6,16 @@ using Coteams.Configuration;
 
 namespace Coteams.Services;
 
+public sealed record LocalModelOptionDto(
+    [property: JsonPropertyName("id")] string Id,
+    [property: JsonPropertyName("label")] string Label,
+    [property: JsonPropertyName("family")] string Family,
+    [property: JsonPropertyName("file_name")] string FileName,
+    [property: JsonPropertyName("size_mb")] int SizeMb,
+    [property: JsonPropertyName("description")] string Description,
+    [property: JsonPropertyName("is_default")] bool IsDefault,
+    [property: JsonPropertyName("installed")] bool Installed);
+
 public sealed record LocalModelStatusDto(
     [property: JsonPropertyName("binary_installed")] bool BinaryInstalled,
     [property: JsonPropertyName("model_installed")] bool ModelInstalled,
@@ -13,9 +23,11 @@ public sealed record LocalModelStatusDto(
     [property: JsonPropertyName("all_installed")] bool AllInstalled,
     [property: JsonPropertyName("binary_path")] string BinaryPath,
     [property: JsonPropertyName("model_path")] string ModelPath,
+    [property: JsonPropertyName("active_model_id")] string ActiveModelId,
     [property: JsonPropertyName("default_model_file")] string DefaultModelFile,
     [property: JsonPropertyName("default_model_size_mb")] int DefaultModelSizeMb,
-    [property: JsonPropertyName("install_in_progress")] bool InstallInProgress);
+    [property: JsonPropertyName("install_in_progress")] bool InstallInProgress,
+    [property: JsonPropertyName("catalog")] IReadOnlyList<LocalModelOptionDto> Catalog);
 
 public sealed record InstallProgressEvent(
     [property: JsonPropertyName("stage")] string Stage,
@@ -24,29 +36,115 @@ public sealed record InstallProgressEvent(
     [property: JsonPropertyName("done")] bool Done = false,
     [property: JsonPropertyName("error")] string? Error = null);
 
+public sealed record LocalModelSpec(
+    string Id,
+    string Label,
+    string Family,
+    string FileName,
+    string DownloadUrl,
+    int SizeMb,
+    string Description,
+    bool IsDefault = false);
+
 /// <summary>
-/// Downloads and installs the default local STT bundle (CrispASR binary + Cohere Transcribe 2 Nano GGUF + Silero VAD)
-/// directly from inside Coteams with live streaming progress.
+/// Downloads and manages local CrispASR speech-to-text models (Cohere Transcribe 2 Nano &amp; NVIDIA Parakeet v3 GGUF)
+/// plus Silero VAD directly from inside Coteams with live streaming progress.
 /// </summary>
 public sealed class LocalModelInstaller
 {
     public const string CrispAsrVersion = "v0.8.61";
+    public const string DefaultModelId = "cohere-q5_k";
     private const string SileroUrl = "https://github.com/snakers4/silero-vad/raw/master/src/silero_vad/data/silero_vad.onnx";
+
+    public static readonly IReadOnlyList<LocalModelSpec> Catalog =
+    [
+        new(
+            Id: "cohere-q5_k",
+            Label: "Cohere Nano Q5_K · Recomendado (~339 MB)",
+            Family: "cohere",
+            FileName: "cohere-transcribe-2-nano-q5_k.gguf",
+            DownloadUrl: "https://huggingface.co/cstr/cohere-transcribe-2.0-nano-GGUF/resolve/main/cohere-transcribe-2-nano-q5_k.gguf",
+            SizeMb: 339,
+            Description: "Mejor precisión en Dev (5.0%), reuniones (8.9%), llamadas (6.1%) y español (2.3%). 14 idiomas.",
+            IsDefault: true),
+        new(
+            Id: "cohere-q8_0",
+            Label: "Cohere Nano Q8_0 · Máxima precisión (~504 MB)",
+            Family: "cohere",
+            FileName: "cohere-transcribe-2-nano-q8_0.gguf",
+            DownloadUrl: "https://huggingface.co/cstr/cohere-transcribe-2.0-nano-GGUF/resolve/main/cohere-transcribe-2-nano-q8_0.gguf",
+            SizeMb: 504,
+            Description: "Cuantización Q8_0 de máxima fidelidad para Cohere Transcribe 2 Nano. 14 idiomas."),
+        new(
+            Id: "cohere-q4_k",
+            Label: "Cohere Nano Q4_K · Mínimo (~283 MB)",
+            Family: "cohere",
+            FileName: "cohere-transcribe-2-nano-q4_k.gguf",
+            DownloadUrl: "https://huggingface.co/cstr/cohere-transcribe-2.0-nano-GGUF/resolve/main/cohere-transcribe-2-nano-q4_k.gguf",
+            SizeMb: 283,
+            Description: "Peso mínimo en disco y RAM para portátiles muy ajustados. 14 idiomas."),
+        new(
+            Id: "parakeet-v3-q8_0",
+            Label: "Parakeet v3 Q8_0 · 4× más rápido · 25 idiomas UE (~674 MB)",
+            Family: "parakeet",
+            FileName: "parakeet-tdt-0.6b-v3-q8_0.gguf",
+            DownloadUrl: "https://huggingface.co/cstr/parakeet-tdt-0.6b-v3-GGUF/resolve/main/parakeet-tdt-0.6b-v3-q8_0.gguf",
+            SizeMb: 674,
+            Description: "NVIDIA Parakeet TDT 0.6B v3: ultra-rápido en CPU (25x RT) y 25 idiomas europeos (incl. RU/UK)."),
+        new(
+            Id: "parakeet-v3-q5_0",
+            Label: "Parakeet v3 Q5_0 · Rápido y ligero · 25 idiomas UE (~470 MB)",
+            Family: "parakeet",
+            FileName: "parakeet-tdt-0.6b-v3-q5_0.gguf",
+            DownloadUrl: "https://huggingface.co/cstr/parakeet-tdt-0.6b-v3-GGUF/resolve/main/parakeet-tdt-0.6b-v3-q5_0.gguf",
+            SizeMb: 470,
+            Description: "NVIDIA Parakeet TDT 0.6B v3 compacto con menor uso de disco y RAM. 25 idiomas europeos."),
+    ];
 
     private readonly SemaphoreSlim _installGate = new(1, 1);
     private volatile bool _inProgress;
 
     public bool IsInstallInProgress => _inProgress;
 
-    public static (string Quant, string FileName, int SizeMb) ResolveQuant(string? quant)
+    public static LocalModelSpec ResolveModelSpec(string? modelIdOrQuant)
     {
-        var q = (quant ?? "q8_0").Trim().ToLowerInvariant();
-        return q switch
+        var key = (modelIdOrQuant ?? "").Trim().ToLowerInvariant();
+        if (string.IsNullOrEmpty(key))
         {
-            "q4_k" => ("q4_k", "cohere-transcribe-2-nano-q4_k.gguf", 284),
-            "q5_k" => ("q5_k", "cohere-transcribe-2-nano-q5_k.gguf", 339),
-            _ => ("q8_0", "cohere-transcribe-2-nano-q8_0.gguf", 482),
+            return Catalog[0];
+        }
+
+        // Exact ID or filename match
+        foreach (var item in Catalog)
+        {
+            if (item.Id.Equals(key, StringComparison.OrdinalIgnoreCase) ||
+                item.FileName.Equals(key, StringComparison.OrdinalIgnoreCase))
+            {
+                return item;
+            }
+        }
+
+        // Legacy quant aliases & short family names
+        return key switch
+        {
+            "q8_0" => Catalog[1],
+            "q4_k" => Catalog[2],
+            "q5_k" or "cohere" => Catalog[0],
+            "parakeet" or "parakeet-v3" => Catalog[3],
+            "parakeet-q5" or "parakeet-q5_0" => Catalog[4],
+            _ => Catalog[0],
         };
+    }
+
+    public static LocalModelSpec? FindSpecByPath(string? modelPath)
+    {
+        var fileName = Path.GetFileName(modelPath ?? "");
+        if (string.IsNullOrWhiteSpace(fileName))
+        {
+            return null;
+        }
+
+        return Catalog.FirstOrDefault(m => m.FileName.Equals(fileName, StringComparison.OrdinalIgnoreCase));
     }
 
     public LocalModelStatusDto GetStatus(AppSettings settings)
@@ -55,6 +153,14 @@ public sealed class LocalModelInstaller
         var binaryInstalled = !string.IsNullOrWhiteSpace(binPath) && File.Exists(binPath);
 
         var modelPath = settings.CrispAsrModelPath;
+        var modelsDir = Path.GetDirectoryName(Path.GetFullPath(string.IsNullOrWhiteSpace(modelPath)
+            ? "./models/cohere-transcribe-2-nano-q5_k.gguf"
+            : modelPath));
+        if (string.IsNullOrWhiteSpace(modelsDir))
+        {
+            modelsDir = Path.GetFullPath("./models");
+        }
+
         var modelInstalled = !string.IsNullOrWhiteSpace(modelPath) &&
                              File.Exists(modelPath) &&
                              new FileInfo(modelPath).Length > 10 * 1024 * 1024;
@@ -63,15 +169,25 @@ public sealed class LocalModelInstaller
                               File.Exists(settings.SileroVadOnnx) &&
                               new FileInfo(settings.SileroVadOnnx).Length > 100 * 1024;
 
-        var defaultFile = Path.GetFileName(modelPath);
-        if (string.IsNullOrWhiteSpace(defaultFile))
-        {
-            defaultFile = "cohere-transcribe-2-nano-q8_0.gguf";
-        }
+        var activeSpec = FindSpecByPath(modelPath) ?? Catalog[0];
+        var defaultFile = string.IsNullOrWhiteSpace(Path.GetFileName(modelPath))
+            ? activeSpec.FileName
+            : Path.GetFileName(modelPath);
 
-        var sizeMb = defaultFile.Contains("q4_k", StringComparison.OrdinalIgnoreCase) ? 284
-            : defaultFile.Contains("q5_k", StringComparison.OrdinalIgnoreCase) ? 339
-            : 482;
+        var catalogDtos = Catalog.Select(spec =>
+        {
+            var candidatePath = Path.Combine(modelsDir, spec.FileName);
+            var isInstalled = File.Exists(candidatePath) && new FileInfo(candidatePath).Length > 10 * 1024 * 1024;
+            return new LocalModelOptionDto(
+                Id: spec.Id,
+                Label: spec.Label,
+                Family: spec.Family,
+                FileName: spec.FileName,
+                SizeMb: spec.SizeMb,
+                Description: spec.Description,
+                IsDefault: spec.IsDefault,
+                Installed: isInstalled);
+        }).ToList();
 
         return new LocalModelStatusDto(
             BinaryInstalled: binaryInstalled,
@@ -80,20 +196,22 @@ public sealed class LocalModelInstaller
             AllInstalled: binaryInstalled && modelInstalled,
             BinaryPath: binPath ?? Path.Combine(".", "bin", OperatingSystem.IsWindows() ? "crispasr.exe" : "crispasr"),
             ModelPath: modelPath,
+            ActiveModelId: activeSpec.Id,
             DefaultModelFile: defaultFile,
-            DefaultModelSizeMb: sizeMb,
-            InstallInProgress: _inProgress);
+            DefaultModelSizeMb: activeSpec.SizeMb,
+            InstallInProgress: _inProgress,
+            Catalog: catalogDtos);
     }
 
     public async Task<(bool Ok, string ModelPath, string ModelFile, string? Error)> InstallDefaultAsync(
         AppSettings settings,
-        string? quant,
+        string? modelIdOrQuant,
         Func<InstallProgressEvent, Task> onProgress,
         CancellationToken ct = default)
     {
         if (!await _installGate.WaitAsync(0, ct))
         {
-            var err = "Ya hay una descarga del modelo local en curso.";
+            var err = "Ya hay una descarga de modelo local en curso.";
             await onProgress(new InstallProgressEvent("busy", err, 0, Done: true, Error: err));
             return (false, settings.CrispAsrModelPath, Path.GetFileName(settings.CrispAsrModelPath), err);
         }
@@ -101,7 +219,7 @@ public sealed class LocalModelInstaller
         _inProgress = true;
         try
         {
-            var (resolvedQuant, modelFile, sizeMb) = ResolveQuant(quant);
+            var spec = ResolveModelSpec(modelIdOrQuant);
             var modelsDir = Path.GetDirectoryName(Path.GetFullPath(settings.CrispAsrModelPath));
             if (string.IsNullOrWhiteSpace(modelsDir))
             {
@@ -112,8 +230,8 @@ public sealed class LocalModelInstaller
             var binDir = Path.GetFullPath("./bin");
             Directory.CreateDirectory(binDir);
 
-            var targetModelPath = Path.Combine(modelsDir, modelFile);
-            var relModelPath = $"./models/{modelFile}";
+            var targetModelPath = Path.Combine(modelsDir, spec.FileName);
+            var relModelPath = $"./models/{spec.FileName}";
 
             using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(30) };
             http.DefaultRequestHeaders.UserAgent.ParseAdd("Coteams/1.0");
@@ -154,27 +272,27 @@ public sealed class LocalModelInstaller
                 await onProgress(new InstallProgressEvent("binary", "Motor local CrispASR ya instalado.", 20));
             }
 
-            // 2. Cohere Transcribe 2 Nano GGUF (20% -> 92%)
+            // 2. Selected GGUF model (20% -> 92%)
             if (!File.Exists(targetModelPath) || new FileInfo(targetModelPath).Length < 10 * 1024 * 1024)
             {
-                var modelUrl = $"https://huggingface.co/cstr/cohere-transcribe-2.0-nano-GGUF/resolve/main/{modelFile}";
-                await onProgress(new InstallProgressEvent("model", $"Descargando Cohere Transcribe 2 Nano ({resolvedQuant}, ~{sizeMb} MB)...", 21));
+                var friendlyName = spec.Family == "parakeet" ? "Parakeet v3" : "Cohere Transcribe 2 Nano";
+                await onProgress(new InstallProgressEvent("model", $"Descargando {friendlyName} (~{spec.SizeMb} MB)...", 21));
 
                 var lastReportedPct = 21;
-                await DownloadFileAsync(http, modelUrl, targetModelPath, async frac =>
+                await DownloadFileAsync(http, spec.DownloadUrl, targetModelPath, async frac =>
                 {
                     var pct = 21 + (int)Math.Round(frac * 71);
                     if (pct > lastReportedPct)
                     {
                         lastReportedPct = pct;
-                        var mbDone = Math.Round(frac * sizeMb);
-                        await onProgress(new InstallProgressEvent("model", $"Descargando Cohere Transcribe 2 Nano ({mbDone} / {sizeMb} MB)...", pct));
+                        var mbDone = Math.Round(frac * spec.SizeMb);
+                        await onProgress(new InstallProgressEvent("model", $"Descargando {friendlyName} ({mbDone} / {spec.SizeMb} MB)...", pct));
                     }
                 }, ct);
             }
             else
             {
-                await onProgress(new InstallProgressEvent("model", $"Modelo {modelFile} ya disponible.", 92));
+                await onProgress(new InstallProgressEvent("model", $"Modelo {spec.FileName} ya disponible.", 92));
             }
 
             // 3. Silero VAD ONNX (92% -> 96%)
@@ -198,7 +316,7 @@ public sealed class LocalModelInstaller
             }
 
             await onProgress(new InstallProgressEvent("starting", "Iniciando servidor local de transcripción...", 97));
-            return (true, relModelPath, modelFile, null);
+            return (true, relModelPath, spec.FileName, null);
         }
         catch (OperationCanceledException)
         {

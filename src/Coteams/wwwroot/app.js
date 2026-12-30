@@ -128,12 +128,20 @@
   };
 
   const STT_PRESETS = {
-    local: { mode: "local", url: "http://127.0.0.1:8081", model: "cohere-transcribe-2-nano-q8_0.gguf" },
+    local: { mode: "local", url: "http://127.0.0.1:8081", model: "cohere-transcribe-2-nano-q5_k.gguf" },
     openai: { mode: "external", url: "https://api.openai.com/v1", model: "gpt-4o-mini-transcribe" },
     mistral: { mode: "external", url: "https://api.mistral.ai/v1", model: "voxtral-mini-latest" },
     groq: { mode: "external", url: "https://api.groq.com/openai/v1", model: "whisper-large-v3-turbo" },
     custom: { mode: "external", url: "", model: "" },
   };
+
+  let localCatalog = [
+    { id: "cohere-q5_k", label: "Cohere Nano Q5_K · Recomendado (~339 MB)", file_name: "cohere-transcribe-2-nano-q5_k.gguf", size_mb: 339, description: "Mejor precisión en Dev, reuniones, llamadas y español.", installed: false },
+    { id: "cohere-q8_0", label: "Cohere Nano Q8_0 · Máxima precisión (~504 MB)", file_name: "cohere-transcribe-2-nano-q8_0.gguf", size_mb: 504, description: "Máxima fidelidad para Cohere Nano.", installed: false },
+    { id: "cohere-q4_k", label: "Cohere Nano Q4_K · Mínimo (~283 MB)", file_name: "cohere-transcribe-2-nano-q4_k.gguf", size_mb: 283, description: "Peso mínimo en disco y RAM.", installed: false },
+    { id: "parakeet-v3-q8_0", label: "Parakeet v3 Q8_0 · 4× más rápido · 25 idiomas UE (~674 MB)", file_name: "parakeet-tdt-0.6b-v3-q8_0.gguf", size_mb: 674, description: "Ultra-rápido en CPU y 25 idiomas europeos.", installed: false },
+    { id: "parakeet-v3-q5_0", label: "Parakeet v3 Q5_0 · Rápido y ligero · 25 idiomas UE (~470 MB)", file_name: "parakeet-tdt-0.6b-v3-q5_0.gguf", size_mb: 470, description: "Parakeet v3 compacto para 25 idiomas europeos.", installed: false },
+  ];
 
   const LLM_PRESETS = {
     mistral: { url: "https://api.mistral.ai/v1", model: "mistral-small-latest" },
@@ -531,6 +539,23 @@
     els.sttExternalPanel.classList.toggle("hidden", isLocal);
   }
 
+  function getSelectedLocalModel() {
+    const id = els.cfgSttQuant.value || "cohere-q5_k";
+    return localCatalog.find((m) => m.id === id) || localCatalog[0];
+  }
+
+  function refreshLocalModelHint() {
+    const selected = getSelectedLocalModel();
+    if (!selected) return;
+    if (selected.installed) {
+      els.sttLocalStatus.textContent = `Instalado · ${selected.description || selected.file_name}`;
+      els.btnInstallLocalStt.textContent = "Activar / verificar";
+    } else {
+      els.sttLocalStatus.textContent = `No descargado (~${selected.size_mb} MB) · ${selected.description || selected.file_name}`;
+      els.btnInstallLocalStt.textContent = "Descargar modelo";
+    }
+  }
+
   function applySttConfigUI(sttConfig, sttHealth) {
     const preset = detectSttPreset(sttConfig);
     els.cfgSttPreset.value = preset;
@@ -539,19 +564,25 @@
     if (sttConfig) {
       els.cfgSttUrl.value = sttConfig.mode === "external" ? sttConfig.base_url || "" : "";
       els.cfgSttModel.value = sttConfig.model || "";
-      const file = (sttConfig.local?.default_model_file || "").toLowerCase();
-      if (file.includes("q4_k")) els.cfgSttQuant.value = "q4_k";
-      else if (file.includes("q5_k")) els.cfgSttQuant.value = "q5_k";
-      else els.cfgSttQuant.value = "q8_0";
 
       const local = sttConfig.local;
-      if (local?.all_installed) {
-        els.sttLocalStatus.textContent = `Instalado · ${local.default_model_file}`;
-        els.btnInstallLocalStt.textContent = "Reinstalar / cambiar";
-      } else {
-        els.sttLocalStatus.textContent = `No instalado · ¿Descargar por defecto (~${local?.default_model_size_mb || 482} MB)?`;
-        els.btnInstallLocalStt.textContent = "Descargar modelo";
+      if (Array.isArray(local?.catalog) && local.catalog.length > 0) {
+        localCatalog = local.catalog;
+        els.cfgSttQuant.innerHTML = localCatalog
+          .map((m) => {
+            const mark = m.installed ? " [instalado]" : "";
+            return `<option value="${escapeHtml(m.id)}">${escapeHtml(m.label)}${mark}</option>`;
+          })
+          .join("");
       }
+
+      if (local?.active_model_id && localCatalog.some((m) => m.id === local.active_model_id)) {
+        els.cfgSttQuant.value = local.active_model_id;
+      } else {
+        els.cfgSttQuant.value = "cohere-q5_k";
+      }
+
+      refreshLocalModelHint();
     }
 
     if (sttHealth?.ok) {
@@ -574,7 +605,8 @@
     els.setupPrompts.classList.toggle("hidden", !needsLocalStt && !needsLlm);
 
     if (needsLocalStt && sttConfig?.local) {
-      els.setupSttDesc.textContent = `¿Descargar el modelo de voz local por defecto (Cohere Transcribe 2 Nano · ~${sttConfig.local.default_model_size_mb || 482} MB)?`;
+      const size = sttConfig.local.default_model_size_mb || 339;
+      els.setupSttDesc.textContent = `¿Descargar el modelo de voz local por defecto (Cohere Transcribe 2 Nano Q5_K · ~${size} MB)? También puedes elegir Parakeet v3 o una API externa en Ajustes.`;
     }
   }
 
@@ -590,17 +622,18 @@
     els.sttDownloadFill.style.width = `${pct}%`;
   }
 
-  async function installDefaultLocalStt() {
-    const quant = els.cfgSttQuant.value || "q8_0";
+  async function installDefaultLocalStt(explicitModelId = null) {
+    const modelId = explicitModelId || els.cfgSttQuant.value || "cohere-q5_k";
+    const selected = localCatalog.find((m) => m.id === modelId) || localCatalog[0];
     els.btnInstallLocalStt.disabled = true;
     els.btnPromptDownloadStt.disabled = true;
-    setDownloadProgress(true, "Iniciando descarga de Cohere Transcribe 2 Nano...", 2);
+    setDownloadProgress(true, `Preparando ${selected?.file_name || modelId}...`, 2);
 
     try {
       const resp = await fetch("/api/stt/install-default", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ quant }),
+        body: JSON.stringify({ model_id: modelId }),
       });
 
       const reader = resp.body.getReader();
@@ -976,7 +1009,7 @@
   els.btnSettings.addEventListener("click", () => openSettings());
   els.llmBadge.addEventListener("click", () => openSettings("llm"));
   els.btnPromptConfigLlm.addEventListener("click", () => openSettings("llm"));
-  els.btnPromptDownloadStt.addEventListener("click", installDefaultLocalStt);
+  els.btnPromptDownloadStt.addEventListener("click", () => installDefaultLocalStt("cohere-q5_k"));
   els.btnPromptExternalStt.addEventListener("click", async () => {
     els.cfgSttPreset.value = "openai";
     els.cfgSttUrl.value = STT_PRESETS.openai.url;
@@ -994,12 +1027,14 @@
     }
   });
 
-  els.btnInstallLocalStt.addEventListener("click", installDefaultLocalStt);
+  els.cfgSttQuant.addEventListener("change", refreshLocalModelHint);
+
+  els.btnInstallLocalStt.addEventListener("click", () => installDefaultLocalStt());
 
   els.btnSaveStt.addEventListener("click", async () => {
     const isLocal = els.cfgSttPreset.value === "local";
-    const quant = els.cfgSttQuant.value || "q8_0";
-    const localModelFile = `cohere-transcribe-2-nano-${quant}.gguf`;
+    const selected = getSelectedLocalModel();
+    const localModelFile = selected?.file_name || "cohere-transcribe-2-nano-q5_k.gguf";
     const body = isLocal
       ? {
           mode: "local",

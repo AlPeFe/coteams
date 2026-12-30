@@ -597,6 +597,7 @@ public sealed class MeetingEngine : IDisposable
 
         if (normalizedMode == "local")
         {
+            var previousModelPath = Settings.CrispAsrModelPath;
             var localUrl = !string.IsNullOrWhiteSpace(baseUrl) && SttClient.IsLocalUrl(baseUrl)
                 ? baseUrl.Trim().TrimEnd('/')
                 : "http://127.0.0.1:8081";
@@ -613,7 +614,7 @@ public sealed class MeetingEngine : IDisposable
 
             Stt.BaseUrl = localUrl;
             Stt.ApiKey = "";
-            Stt.Model = string.IsNullOrWhiteSpace(resolvedModel) ? "cohere-transcribe-2-nano-q8_0.gguf" : resolvedModel;
+            Stt.Model = string.IsNullOrWhiteSpace(resolvedModel) ? "cohere-transcribe-2-nano-q5_k.gguf" : resolvedModel;
 
             Settings.SttUrl = Stt.BaseUrl;
             Settings.SttApiKey = "";
@@ -624,6 +625,13 @@ public sealed class MeetingEngine : IDisposable
             envUpdates["STT_API_KEY"] = "";
             envUpdates["STT_MODEL"] = Settings.SttModel;
             envUpdates["CRISPASR_AUTO_START"] = "true";
+
+            if (!string.Equals(previousModelPath, Settings.CrispAsrModelPath, StringComparison.Ordinal) &&
+                _crispAsrProc is not null)
+            {
+                _crispAsrProc.Stop();
+                _crispAsrProc = null;
+            }
         }
         else
         {

@@ -188,4 +188,24 @@ public sealed class SttAndLlmClientTests
         using var localOllama = new LlmClient("http://127.0.0.1:11434/v1", "", "qwen2.5:7b");
         Assert.True(localOllama.IsConfigured());
     }
+
+    [Fact]
+    public void LocalModelInstaller_ResolvesCohereQ5kDefaultAndParakeetV3Models()
+    {
+        var defaultSpec = LocalModelInstaller.ResolveModelSpec(null);
+        Assert.Equal("cohere-q5_k", defaultSpec.Id);
+        Assert.Equal("cohere-transcribe-2-nano-q5_k.gguf", defaultSpec.FileName);
+        Assert.True(defaultSpec.IsDefault);
+
+        var parakeetQ8 = LocalModelInstaller.ResolveModelSpec("parakeet-v3-q8_0");
+        Assert.Equal("parakeet", parakeetQ8.Family);
+        Assert.Equal("parakeet-tdt-0.6b-v3-q8_0.gguf", parakeetQ8.FileName);
+        Assert.Contains("cstr/parakeet-tdt-0.6b-v3-GGUF", parakeetQ8.DownloadUrl);
+
+        var parakeetQ5 = LocalModelInstaller.ResolveModelSpec("parakeet-v3-q5_0");
+        Assert.Equal("parakeet-tdt-0.6b-v3-q5_0.gguf", parakeetQ5.FileName);
+
+        var cohereQ8 = LocalModelInstaller.ResolveModelSpec("q8_0");
+        Assert.Equal("cohere-q8_0", cohereQ8.Id);
+    }
 }

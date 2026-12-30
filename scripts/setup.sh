@@ -6,17 +6,19 @@ cd "$ROOT_DIR"
 
 CRISPASR_VERSION="v0.8.61"
 BACKEND="auto"   # auto | cpu | avx512 | vulkan
-QUANT="q8_0"     # q8_0 | q5_k | q4_k
+MODEL="cohere"   # cohere | parakeet
+QUANT=""         # cohere: q5_k (default) | q8_0 | q4_k  |  parakeet: q8_0 (default) | q5_0 | q4_k
 SKIP_MODEL=0
 DRY_RUN=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --backend) BACKEND="$2"; shift 2 ;;
+    --model) MODEL="$2"; shift 2 ;;
     --quant) QUANT="$2"; shift 2 ;;
     --skip-model) SKIP_MODEL=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
-    *) echo "Uso: $0 [--backend auto|cpu|avx512|vulkan] [--quant q8_0|q5_k|q4_k] [--skip-model] [--dry-run]"; exit 1 ;;
+    *) echo "Uso: $0 [--backend auto|cpu|avx512|vulkan] [--model cohere|parakeet] [--quant q5_k|q8_0|q4_k|q5_0] [--skip-model] [--dry-run]"; exit 1 ;;
   esac
 done
 
@@ -39,8 +41,15 @@ else
 fi
 
 CRISPASR_URL="https://github.com/CrispStrobe/CrispASR/releases/download/${CRISPASR_VERSION}/${ASSET}"
-MODEL_FILE="cohere-transcribe-2-nano-${QUANT}.gguf"
-MODEL_URL="https://huggingface.co/cstr/cohere-transcribe-2.0-nano-GGUF/resolve/main/${MODEL_FILE}"
+if [[ "$MODEL" == "parakeet" ]]; then
+  QUANT="${QUANT:-q8_0}"
+  MODEL_FILE="parakeet-tdt-0.6b-v3-${QUANT}.gguf"
+  MODEL_URL="https://huggingface.co/cstr/parakeet-tdt-0.6b-v3-GGUF/resolve/main/${MODEL_FILE}"
+else
+  QUANT="${QUANT:-q5_k}"
+  MODEL_FILE="cohere-transcribe-2-nano-${QUANT}.gguf"
+  MODEL_URL="https://huggingface.co/cstr/cohere-transcribe-2.0-nano-GGUF/resolve/main/${MODEL_FILE}"
+fi
 SILERO_URL="https://github.com/snakers4/silero-vad/raw/master/src/silero_vad/data/silero_vad.onnx"
 
 DOTNET_BIN=""
@@ -111,7 +120,7 @@ echo "==> Compilando Coteams (.NET C#)..."
 # 4) Crear .env inicial si no existe
 if [[ ! -f ".env" ]]; then
   cp .env.example .env
-  sed -i "s|^TEAMS_PROCESS_NAME=.*|TEAMS_PROCESS_NAME=teams-for-linux|" .env
+  sed -i "s|^TEAMS_PROCESS_NAME=.*|TEAMS_PROCESS_NAME=auto|" .env
   sed -i "s|^CRISPASR_MODEL_PATH=.*|CRISPASR_MODEL_PATH=./models/${MODEL_FILE}|" .env
   sed -i "s|^STT_MODEL=.*|STT_MODEL=${MODEL_FILE}|" .env
   echo "==> Creado .env a partir de .env.example. Edita LLM_BASE_URL, LLM_API_KEY y LLM_MODEL."

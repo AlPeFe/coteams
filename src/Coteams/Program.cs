@@ -389,7 +389,7 @@ app.MapPost("/api/stt/install-default", async (HttpContext ctx, MeetingEngine en
 
     var (ok, relModelPath, modelFile, error) = await eng.Installer.InstallDefaultAsync(
         eng.Settings,
-        req.Quant,
+        string.IsNullOrWhiteSpace(req.ModelId) ? req.Quant : req.ModelId,
         evt => SendEventAsync(evt),
         ctx.RequestAborted);
 
@@ -760,6 +760,7 @@ sealed record SttSettingsRequest(
     [property: JsonPropertyName("model_path")] string? ModelPath = null);
 
 sealed record InstallDefaultSttRequest(
-    [property: JsonPropertyName("quant")] string? Quant = "q8_0");
+    [property: JsonPropertyName("model_id")] string? ModelId = null,
+    [property: JsonPropertyName("quant")] string? Quant = "q5_k");
 
 public partial class Program { }
