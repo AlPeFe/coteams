@@ -1,0 +1,45 @@
+# .NET build and publish artifacts
+**/bin/
+**/obj/
+publish/
+dist/
+build/
+.vs/
+.dotnet/
+*.user
+*.suo
+*.cache
+TestResults/
+coverage*.xml
+
+# Local secrets and environment files
+.env
+.env.*
+!.env.example
+
+# Local runtime binaries, models, recordings, databases, and logs
+/bin/
+models/*.gguf
+models/*.onnx
+models/*.bin
+models/*.part
+data/
+exports/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.wav
+*.mp3
+*.ogg
+*.flac
+*.pcm
+*.log
+*.tmp
+
+# OS and editor artifacts
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

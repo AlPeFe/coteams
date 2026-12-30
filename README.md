@@ -1,0 +1,180 @@
+<p align="center">
+  <img src="assets/banner.svg" alt="Teams Copilot" width="880" />
+</p>
+
+<h1 align="center">Teams Copilot</h1>
+
+<p align="center">
+  Local-first .NET 10 meeting copilot for Microsoft Teams with per-process audio capture, on-device speech-to-text, and ADR-grounded feedback.
+</p>
+
+<p align="center">
+  <a href="https://github.com/AlPeFe/teams-copilot/actions/workflows/ci.yml"><img src="https://github.com/AlPeFe/teams-copilot/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <img src="https://img.shields.io/badge/.NET-10-512BD4" alt=".NET 10" />
+  <img src="https://img.shields.io/badge/Platform-Windows%20%26%20Linux-0A66C2" alt="Windows and Linux" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-1F7A53" alt="License: Apache-2.0" /></a>
+  <img src="https://img.shields.io/badge/STT-Cohere%20Transcribe%202%20Nano-24292F" alt="STT: Cohere Transcribe 2 Nano" />
+</p>
+
+## Why Teams Copilot
+
+Most meeting assistants join the call as a visible bot or stream system audio to third-party cloud transcribers. Teams Copilot runs locally on Windows and Linux laptops without a dedicated GPU (tested on AMD Ryzen 5 PRO) inside a single .NET 10 runtime.
+
+- **Bot-free per-process capture.** On Windows 10/11, native WASAPI Process Loopback (`ActivateAudioInterfaceAsync` with `PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE`) captures audio only from the `ms-teams.exe` process tree into a `Remote` (`Otros`) channel. On Linux, PipeWire (`pw-record`) or PulseAudio (`parec`) isolates Teams or the browser tab. Your microphone records in parallel on a `Local` (`Yo`) channel for clean two-channel diarization without browser audio or notification bleed.
+- **Local speech-to-text in C++.** Audio chunks of 4 to 12 seconds are segmented with Silero VAD v5 ONNX (`Microsoft.ML.OnnxRuntime`, with an RMS energy fallback) and transcribed locally by [CrispASR](https://github.com/CrispStrobe/CrispASR) running `Cohere Transcribe 2 Nano` (450M GGUF). No audio leaves your machine.
+- **Dual switchable roles with ADR grounding.** Switch between `Transcriber` and `Participant` mid-meeting. `Transcriber` produces rolling summaries every 3 minutes, drafts short replies for Teams chat, and exports Markdown minutes. `Participant` loads your local Architecture Decision Records (`*.md`) and cites `ADR-XXXX` IDs to rebut weak claims, give technical opinions, flag architectural drift, and propose new ADRs.
+
+## Interface preview
+
+| Light mode | Dark mode |
+| :---: | :---: |
+| ![Teams Copilot light desktop UI](docs/screenshots/desktop-light.png) | ![Teams Copilot dark desktop UI](docs/screenshots/desktop-dark.png) |
+
+<p align="center">
+  <img src="docs/screenshots/desktop-inspector.png" alt="Teams Copilot transcript inspector and live ADR rebuttal" width="840" />
+</p>
+
+## Architecture
+
+```mermaid
+flowchart LR
+  Teams["Microsoft Teams audio\n(Windows WASAPI / Linux PipeWire)"] -->|"Remote (Otros)"| Capture["AudioCaptureManager\n+ Resampler (16 kHz mono)"]
+  Mic["Local microphone"] -->|"Local (Yo)"| Capture
+  Capture --> VAD["VadChunker\n(Silero VAD ONNX, 4 to 12 s)"]
+  VAD -->|"WAV HTTP POST"| STT["CrispASR (local C++)\nCohere Transcribe 2 Nano GGUF"]
+  STT --> Engine["MeetingEngine (.NET 10)\nASP.NET Core + WebSocket"]
+  ADRs["Local ADR Markdown folder\n(full inject or BM25 top-K)"] --> Engine
+  Engine <--> SQLite["SQLite WAL\n(./data)"]
+  Engine <-->|"OpenAI-compatible SSE"| LLM["OpenCode / Mistral /\nDeepSeek / Ollama / LiteLLM"]
+  Engine <-->|"WS + REST + SSE"| UI["Local Web UI\n127.0.0.1:8765"]
+```
+
+## Quickstart
+
+### Windows (Ryzen / x86_64)
+
+Requirements: Windows 10/11 (20H1 or later) and [.NET 10 SDK](https://dotnet.microsoft.com/download).
+
+```powershell
+# 1. Download CrispASR (CPU AVX2) + Cohere Transcribe 2 Nano Q8_0 (~504 MB) + Silero VAD + publish Release binary
+.\scripts\setup.ps1
+
+# Optional: use Vulkan (AMD Radeon iGPU) or a smaller quantization (~339 MB)
+.\scripts\setup.ps1 -Backend vulkan -Quant q5_k
+
+# 2. Configure your OpenAI-compatible LLM provider and ADR folder in .env
+notepad .env
+
+# 3. Start local CrispASR + .NET 10 server + Edge side window (--app mode)
+.\scripts\start.ps1
+```
+
+### Linux (PipeWire / PulseAudio)
+
+Requirements: [.NET 10 SDK](https://dotnet.microsoft.com/download), `curl`, and `pipewire-utils` (`pw-record`) or `pulseaudio-utils` (`pactl`, `parec`).
+
+```bash
+chmod +x scripts/setup.sh scripts/start.sh
+
+# 1. Download CrispASR + Cohere Transcribe 2 Nano Q8_0 + Silero VAD + publish Release binary
+./scripts/setup.sh
+
+# Optional: choose backend (auto | cpu | avx512 | vulkan) and quantization (q8_0 | q5_k | q4_k)
+./scripts/setup.sh --backend auto --quant q8_0
+
+# 2. Configure your LLM provider and ADR folder in .env
+$EDITOR .env
+
+# 3. Start local CrispASR + .NET 10 server + app window
+./scripts/start.sh
+```
+
+### CLI commands
+
+After setup finishes, run diagnostics or launch the server directly from the published binary:
+
+```bash
+# Inspect CrispASR health, loaded ADRs, LLM settings, and .NET runtime
+./publish/TeamsCopilot check
+
+# List detected Teams processes and audio capture devices as JSON
+./publish/TeamsCopilot list-audio
+
+# Run the HTTP, SSE, and WebSocket server without opening a browser window
+./publish/TeamsCopilot serve --host 127.0.0.1 --port 8765
+```
+
+On Windows, invoke `.\publish\TeamsCopilot.exe` with the same subcommands.
+
+## Live shortcuts
+
+Once the meeting starts in Microsoft Teams, select `Transcriber` or `Participant` in the UI (`http://127.0.0.1:8765`) and click **Escuchar**.
+
+| Key | Action | Output |
+| :--- | :--- | :--- |
+| `F1` | Rebut | Three counter-points citing relevant `ADR-XXXX` records plus one direct question. |
+| `F2` | Technical opinion | Short technical position grounded in existing ADRs and trade-offs. |
+| `F3` | Draft chat reply | Concise message ready to paste into the Teams meeting chat. |
+| `F4` | Rolling summary | Refreshes the running meeting summary on demand. |
+| `F5` | Final minutes | Full Markdown minutes, including ADR impact and proposed new ADRs in `Participant` mode. |
+
+Export any session from the toolbar to download Markdown minutes with the full transcript (also written to `./exports/`).
+
+## Configuration
+
+Copy `.env.example` to `.env` (created automatically by the setup script) and set your preferred OpenAI-compatible provider.
+
+### LLM provider presets
+
+| Provider | `LLM_BASE_URL` | Example `LLM_MODEL` | API key |
+| :--- | :--- | :--- | :--- |
+| OpenCode | `https://opencode.ai/zen/v1` | Your configured model ID | `LLM_API_KEY` required |
+| Mistral | `https://api.mistral.ai/v1` | `mistral-small-latest` | `LLM_API_KEY` required |
+| DeepSeek | `https://api.deepseek.com/v1` | `deepseek-chat` | `LLM_API_KEY` required |
+| Ollama (local) | `http://127.0.0.1:11434/v1` | `qwen2.5:7b` | Leave empty |
+| LiteLLM proxy | `http://127.0.0.1:4000/v1` | Proxy model alias | Proxy key |
+
+### Environment variables
+
+| Variable | Default | Purpose |
+| :--- | :--- | :--- |
+| `LLM_BASE_URL` | `https://api.mistral.ai/v1` | OpenAI-compatible `/chat/completions` base URL. |
+| `LLM_API_KEY` | `your_api_key_here` | Bearer token for remote providers (optional for local `127.0.0.1` endpoints). |
+| `LLM_MODEL` | `mistral-small-latest` | Default model for live actions and rolling summaries. |
+| `LLM_DEEP_MODEL` | *(empty)* | Optional heavier model for final minutes (`F5`). Falls back to `LLM_MODEL`. |
+| `STT_URL` | `http://127.0.0.1:8081` | Local CrispASR HTTP server address. |
+| `STT_LANGUAGE` | `auto` | Spoken language hint (`auto`, `es`, `en`, `fr`, `de`, `pt`, `it`). |
+| `STT_TRANSCRIPT_MODE` | `clean` | `clean` strips filler words; `verbatim` keeps raw phrasing. |
+| `CRISPASR_MODEL_PATH` | `./models/cohere-transcribe-2-nano-q8_0.gguf` | Local GGUF model path managed by setup scripts. |
+| `CRISPASR_THREADS` | `4` | CPU worker threads for CrispASR. |
+| `TEAMS_PROCESS_NAME` | `ms-teams.exe` | Target process name (`teams-for-linux` or browser name on Linux). |
+| `AUDIO_REMOTE_MODE` | `process` | Remote capture source: `process`, `device` (VB-Cable or monitor), or `mock`. |
+| `VAD_MIN_SPEECH_SEC` | `4.0` | Minimum speech window before splitting on a pause. |
+| `VAD_MAX_CHUNK_SEC` | `12.0` | Maximum audio chunk length sent to STT. |
+| `DEFAULT_ROLE` | `participant` | Initial role on startup (`transcriber` or `participant`). |
+| `ADR_DIR` | `./docs/adr` | Directory scanned recursively for ADR Markdown files. |
+| `ADR_FULL_INJECT_MAX_CHARS` | `48000` | Injects all ADRs below this threshold; switches to compact index plus BM25 top-K above it. |
+| `ROLLING_SUMMARY_INTERVAL_SEC` | `180` | Automatic rolling summary cadence in seconds (`0` disables it). |
+| `APP_HOST` / `APP_PORT` | `127.0.0.1` / `8765` | Local bind address and port for the web UI and API. |
+
+## Architecture decision records
+
+The repository ships with four ADRs in [`docs/adr/README.md`](docs/adr/README.md). They document the design and are loaded by default so you can test `Participant` mode immediately.
+
+- [ADR-0001](docs/adr/architecture/0001-local-stt-cohere-transcribe-2-nano-via-crispasr.md): Local STT with Cohere Transcribe 2 Nano via CrispASR.
+- [ADR-0002](docs/adr/architecture/0002-per-process-audio-capture-and-two-channel-diarization.md): Per-process audio capture and two-channel (`Otros` / `Yo`) diarization.
+- [ADR-0003](docs/adr/backend-api/0003-dual-role-copilot-and-adr-context-retrieval.md): Dual roles (`Transcriber` / `Participant`) and ADR retrieval.
+- [ADR-0004](docs/adr/architecture/0004-dotnet-csharp-single-runtime-and-native-wasapi.md): Single .NET C# runtime and native WASAPI Process Loopback.
+
+## Development
+
+```bash
+dotnet build TeamsCopilot.sln --configuration Release
+dotnet test TeamsCopilot.sln --configuration Release --no-build
+```
+
+## Contributing and license
+
+Issues and pull requests are welcome. Before opening a PR, run `dotnet build -warnaserror` and `dotnet test`, and keep `scripts/setup.sh --dry-run` passing.
+
+Licensed under the [Apache License 2.0](LICENSE).

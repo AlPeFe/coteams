@@ -1,0 +1,338 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Net.WebSockets;
+using System.Runtime.CompilerServices;
+using System.Text;
+using System.Text.Json;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using TeamsCopilot.Audio;
+using TeamsCopilot.Configuration;
+using TeamsCopilot.Contracts;
+
+namespace TeamsCopilot.Tests;
+
+public sealed class ApiE2ETests : IDisposable
+{
+    private readonly string _tempDir;
+    private readonly FakeSttClient _fakeStt;
+    private readonly FakeLlmClient _fakeLlm;
+    private readonly TestWebAppFactory _factory;
+
+    public ApiE2ETests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), $"tc-api-e2e-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(_tempDir);
+        _fakeStt = new FakeSttClient();
+        _fakeLlm = new FakeLlmClient();
+        _factory = new TestWebAppFactory(_tempDir, _fakeStt, _fakeLlm);
+    }
+
+    private sealed class FakeSttClient : ISttClient
+    {
+        public string BaseUrl => "http://127.0.0.1:8081";
+        public string Model => "cohere-transcribe-2-nano-q8_0.gguf";
+        public string NextText { get; set; } = "Propongo migrar la API principal a un microservicio Python separado.";
+        public int TranscribeCalls { get; private set; }
+
+        public Task<SttHealthResult> HealthAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(new SttHealthResult(Ok: true, Url: BaseUrl, Backend: "mock-cpu"));
+
+        public Task<TranscriptionResult> TranscribeAsync(
+            byte[] wavBytes,
+            string language = "auto",
+            string responseFormat = "verbose_json",
+            CancellationToken cancellationToken = default)
+        {
+            TranscribeCalls++;
+            return Task.FromResult(new TranscriptionResult(
+                Text: NextText,
+                Language: language == "auto" ? "es" : language,
+                DurationSec: 4.2));
+        }
+
+        public void Dispose() { }
+    }
+
+    private sealed class FakeLlmClient : ILlmClient
+    {
+        public string BaseUrl { get; set; } = "http://127.0.0.1:11434/v1";
+        public string ApiKey { get; set; } = "test-key";
+        public string Model { get; set; } = "mock-llm";
+        public double Temperature { get; set; } = 0.2;
+        public int MaxTokens { get; set; } = 512;
+
+        public List<IReadOnlyList<ChatMessage>> CapturedCalls { get; } = [];
+        public string[] NextTokens { get; set; } = ["Según ", "ADR-0004 ", "mantenemos .NET C#."];
+
+        public bool IsConfigured() => true;
+
+        public Task<string> CompleteAsync(
+            IReadOnlyList<ChatMessage> messages,
+            string? model = null,
+            double? temperature = null,
+            int? maxTokens = null,
+            CancellationToken cancellationToken = default)
+        {
+            CapturedCalls.Add(messages.ToList());
+            return Task.FromResult(string.Concat(NextTokens));
+        }
+
+        public async IAsyncEnumerable<string> StreamCompleteAsync(
+            IReadOnlyList<ChatMessage> messages,
+            string? model = null,
+            double? temperature = null,
+            int? maxTokens = null,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            CapturedCalls.Add(messages.ToList());
+            foreach (var tok in NextTokens)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                await Task.Yield();
+                yield return tok;
+            }
+        }
+
+        public void Dispose() { }
+    }
+
+    private sealed class TestWebAppFactory(string tempDir, FakeSttClient stt, FakeLlmClient llm)
+        : WebApplicationFactory<Program>
+    {
+        public string ExportsDir { get; } = Path.Combine(tempDir, "exports");
+
+        protected override void ConfigureWebHost(IWebHostBuilder builder)
+        {
+            var adrDir = FindRepoAdrDir();
+            var settings = new AppSettings
+            {
+                DataDir = Path.Combine(tempDir, "data"),
+                ExportsDir = ExportsDir,
+                AdrDir = adrDir,
+                CrispAsrAutoStart = false,
+                AudioRemoteMode = "mock",
+                RollingSummaryIntervalSec = 0,
+                LlmBaseUrl = llm.BaseUrl,
+                LlmApiKey = llm.ApiKey,
+                LlmModel = llm.Model,
+            };
+
+            builder.ConfigureServices(services =>
+            {
+                services.RemoveAll<AppSettings>();
+                services.RemoveAll<ISttClient>();
+                services.RemoveAll<ILlmClient>();
+
+                services.AddSingleton(settings);
+                services.AddSingleton<ISttClient>(stt);
+                services.AddSingleton<ILlmClient>(llm);
+            });
+        }
+
+        private static string FindRepoAdrDir()
+        {
+            var dir = new DirectoryInfo(AppContext.BaseDirectory);
+            while (dir is not null)
+            {
+                var candidate = Path.Combine(dir.FullName, "docs", "adr");
+                if (Directory.Exists(candidate))
+                {
+                    return candidate;
+                }
+                dir = dir.Parent;
+            }
+            return "./docs/adr";
+        }
+    }
+
+    [Fact]
+    public async Task RootAndStatusEndpoints_ReturnUiAndHealthyJson()
+    {
+        using var client = _factory.CreateClient();
+
+        var rootResp = await client.GetAsync("/");
+        Assert.Equal(HttpStatusCode.OK, rootResp.StatusCode);
+        Assert.Equal("text/html", rootResp.Content.Headers.ContentType?.MediaType);
+        var html = await rootResp.Content.ReadAsStringAsync();
+        Assert.Contains("Teams Copilot", html);
+
+        var statusResp = await client.GetAsync("/api/status");
+        Assert.Equal(HttpStatusCode.OK, statusResp.StatusCode);
+        using var doc = JsonDocument.Parse(await statusResp.Content.ReadAsStringAsync());
+        var root = doc.RootElement;
+
+        Assert.True(root.GetProperty("stt").GetProperty("ok").GetBoolean());
+        Assert.True(root.GetProperty("llm").GetProperty("configured").GetBoolean());
+        Assert.True(root.GetProperty("adrs").GetProperty("count").GetInt32() >= 4);
+        Assert.Equal("participant", root.GetProperty("role").GetString());
+
+        var adrResp = await client.GetAsync("/api/adrs/ADR-0001");
+        Assert.Equal(HttpStatusCode.OK, adrResp.StatusCode);
+        using var adrDoc = JsonDocument.Parse(await adrResp.Content.ReadAsStringAsync());
+        Assert.Equal("ADR-0001", adrDoc.RootElement.GetProperty("adr_id").GetString());
+        Assert.Contains("Cohere Transcribe 2 Nano", adrDoc.RootElement.GetProperty("content").GetString());
+    }
+
+    [Fact]
+    public async Task FullMeetingLifecycle_AudioIngestWebSocket_DualRoleAdrInjection_AndExport()
+    {
+        using var client = _factory.CreateClient();
+
+        // 1. Connect live WebSocket /ws before starting meeting & ingesting audio.
+        var wsClient = _factory.Server.CreateWebSocketClient();
+        using var ws = await wsClient.ConnectAsync(new Uri(_factory.Server.BaseAddress, "/ws"), CancellationToken.None);
+
+        // 2. Start meeting in mock mode with participant role.
+        var startResp = await client.PostAsJsonAsync("/api/meetings/start", new
+        {
+            title = "Revisión Arquitectura E2E",
+            role = "participant",
+            language = "es",
+            remote_mode = "mock",
+            enable_mic = false,
+        });
+        Assert.Equal(HttpStatusCode.OK, startResp.StatusCode);
+
+        string meetingId;
+        using (var startDoc = JsonDocument.Parse(await startResp.Content.ReadAsStringAsync()))
+        {
+            meetingId = startDoc.RootElement.GetProperty("meeting").GetProperty("id").GetString()!;
+            Assert.Equal("mock-ready", startDoc.RootElement.GetProperty("capture").GetProperty("status").GetString());
+            Assert.True(startDoc.RootElement.GetProperty("adr_count").GetInt32() >= 4);
+        }
+
+        // Expect meeting_started event on WebSocket (StartMeetingAsync may emit meeting_stopped first while resetting capture).
+        var startedEvt = await ReceiveWsEventOfTypeAsync(ws, "meeting_started");
+        Assert.Equal(meetingId, startedEvt.GetProperty("meeting").GetProperty("id").GetString());
+
+        // 3. POST /api/audio/ingest multipart WAV -> invokes fake STT, stores segment, broadcasts over /ws.
+        var wavBytes = AudioResampler.Pcm16ToWavBytes(new short[3200], sampleRate: 16000, channels: 1);
+        using var form = new MultipartFormDataContent();
+        var fileContent = new ByteArrayContent(wavBytes);
+        fileContent.Headers.ContentType = new MediaTypeHeaderValue("audio/wav");
+        form.Add(fileContent, "file", "clip.wav");
+        form.Add(new StringContent("Otros"), "speaker");
+        form.Add(new StringContent("remote"), "channel");
+
+        var ingestResp = await client.PostAsync("/api/audio/ingest", form);
+        Assert.Equal(HttpStatusCode.OK, ingestResp.StatusCode);
+        Assert.Equal(1, _fakeStt.TranscribeCalls);
+
+        using (var ingestDoc = JsonDocument.Parse(await ingestResp.Content.ReadAsStringAsync()))
+        {
+            var seg = ingestDoc.RootElement.GetProperty("segment");
+            Assert.Equal("Otros", seg.GetProperty("speaker").GetString());
+            Assert.Equal(_fakeStt.NextText, seg.GetProperty("text").GetString());
+        }
+
+        // Verify live WebSocket received the exact transcript broadcast.
+        var transcriptEvt = await ReceiveWsJsonAsync(ws);
+        Assert.Equal("transcript", transcriptEvt.GetProperty("type").GetString());
+        Assert.Equal(_fakeStt.NextText, transcriptEvt.GetProperty("segment").GetProperty("text").GetString());
+
+        // 4. Participant mode copilot action -> SSE stream + ADR context injected in system prompt.
+        var participantSse = await PostSseActionAsync(client, "adr_check", "¿Choca con algún ADR?", meetingId);
+        Assert.Contains("ADR-0004", participantSse);
+        Assert.Contains("\"done\":true", participantSse);
+
+        Assert.Single(_fakeLlm.CapturedCalls);
+        var participantSysPrompt = _fakeLlm.CapturedCalls[0][0].Content;
+        Assert.Contains("PARTICIPANT", participantSysPrompt);
+        Assert.Contains("ADR-0004", participantSysPrompt);
+        Assert.Contains("ADR-0001", participantSysPrompt);
+
+        // Drain the insight event broadcast on WS.
+        var insightEvt = await ReceiveWsJsonAsync(ws);
+        Assert.Equal("insight", insightEvt.GetProperty("type").GetString());
+
+        // 5. Switch role to transcriber -> verify neutrality (NO ADR context injected).
+        var roleResp = await client.PostAsJsonAsync("/api/role", new { role = "transcriber" });
+        Assert.Equal(HttpStatusCode.OK, roleResp.StatusCode);
+        var roleEvt = await ReceiveWsJsonAsync(ws);
+        Assert.Equal("role_changed", roleEvt.GetProperty("type").GetString());
+        Assert.Equal("transcriber", roleEvt.GetProperty("role").GetString());
+
+        _fakeLlm.NextTokens = ["- **Temas tratados**: Discusión de arquitectura."];
+        var transcriberSse = await PostSseActionAsync(client, "rolling_summary", "", meetingId);
+        Assert.Contains("Temas tratados", transcriberSse);
+        Assert.Contains("\"done\":true", transcriberSse);
+
+        Assert.Equal(2, _fakeLlm.CapturedCalls.Count);
+        var transcriberSysPrompt = _fakeLlm.CapturedCalls[1][0].Content;
+        Assert.Contains("TRANSCRIBER", transcriberSysPrompt);
+        Assert.DoesNotContain("### ADRs vigentes", transcriberSysPrompt);
+        Assert.DoesNotContain("ADR-0004", transcriberSysPrompt);
+
+        // 6. Export Markdown endpoint returns attachment and writes to EXPORTS_DIR.
+        var exportResp = await client.GetAsync($"/api/meetings/{meetingId}/export");
+        Assert.Equal(HttpStatusCode.OK, exportResp.StatusCode);
+        Assert.Equal("text/markdown", exportResp.Content.Headers.ContentType?.MediaType);
+        var md = await exportResp.Content.ReadAsStringAsync();
+
+        Assert.Contains("# Revisión Arquitectura E2E", md);
+        Assert.Contains(_fakeStt.NextText, md);
+        Assert.Contains("## Resumen rodante", md);
+        Assert.Contains("## Intervenciones y análisis ADR durante la reunión", md);
+
+        Assert.True(exportResp.Headers.TryGetValues("X-Export-Path", out var exportPaths));
+        var exportedFile = Assert.Single(exportPaths);
+        Assert.True(File.Exists(exportedFile), $"Expected exported markdown file at {exportedFile}");
+
+        // Close WebSocket cleanly.
+        await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "test-done", CancellationToken.None);
+    }
+
+    private static async Task<string> PostSseActionAsync(HttpClient client, string action, string userNote, string meetingId)
+    {
+        var resp = await client.PostAsJsonAsync("/api/copilot/action", new
+        {
+            action,
+            user_note = userNote,
+            meeting_id = meetingId,
+        });
+        Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+        Assert.Equal("text/event-stream", resp.Content.Headers.ContentType?.MediaType);
+        return await resp.Content.ReadAsStringAsync();
+    }
+
+    private static async Task<JsonElement> ReceiveWsEventOfTypeAsync(WebSocket ws, string expectedType, int maxMessages = 5)
+    {
+        for (var i = 0; i < maxMessages; i++)
+        {
+            var evt = await ReceiveWsJsonAsync(ws);
+            if (evt.TryGetProperty("type", out var t) && t.GetString() == expectedType)
+            {
+                return evt;
+            }
+        }
+
+        throw new Xunit.Sdk.XunitException($"Did not receive WebSocket event of type '{expectedType}' within {maxMessages} messages.");
+    }
+
+    private static async Task<JsonElement> ReceiveWsJsonAsync(WebSocket ws)
+    {
+        var buffer = new byte[16 * 1024];
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var ms = new MemoryStream();
+        WebSocketReceiveResult result;
+        do
+        {
+            result = await ws.ReceiveAsync(buffer, cts.Token);
+            ms.Write(buffer, 0, result.Count);
+        } while (!result.EndOfMessage);
+
+        var text = Encoding.UTF8.GetString(ms.ToArray());
+        using var doc = JsonDocument.Parse(text);
+        return doc.RootElement.Clone();
+    }
+
+    public void Dispose()
+    {
+        _factory.Dispose();
+        try { Directory.Delete(_tempDir, recursive: true); } catch { }
+    }
+}
