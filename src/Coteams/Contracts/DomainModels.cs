@@ -19,6 +19,7 @@ public enum ActionName
     AdrCheck,
     DraftMessage,
     FinalMinutes,
+    ExplainContext,
     Custom,
 }
 
@@ -58,6 +59,7 @@ public static class EnumApiExtensions
         ActionName.AdrCheck => "adr_check",
         ActionName.DraftMessage => "draft_message",
         ActionName.FinalMinutes => "final_minutes",
+        ActionName.ExplainContext => "explain_context",
         ActionName.Custom => "custom",
         _ => "opinion",
     };
@@ -87,6 +89,10 @@ public static class EnumApiExtensions
             case "final_minutes":
             case "finalminutes":
                 action = ActionName.FinalMinutes;
+                return true;
+            case "explain_context":
+            case "explaincontext":
+                action = ActionName.ExplainContext;
                 return true;
             case "custom":
                 action = ActionName.Custom;
@@ -145,7 +151,9 @@ public sealed record MeetingRecord(
     [property: JsonPropertyName("created_at")] double CreatedAt,
     [property: JsonPropertyName("ended_at")] double? EndedAt = null,
     [property: JsonPropertyName("rolling_summary")] string RollingSummary = "",
-    [property: JsonPropertyName("final_minutes")] string FinalMinutes = "");
+    [property: JsonPropertyName("final_minutes")] string FinalMinutes = "",
+    [property: JsonPropertyName("user_notes")] string UserNotes = "",
+    [property: JsonPropertyName("heatmap_json")] string HeatmapJson = "");
 
 public sealed record TranscriptSegment(
     [property: JsonPropertyName("id")] long Id,
@@ -155,7 +163,29 @@ public sealed record TranscriptSegment(
     [property: JsonPropertyName("speaker")] string Speaker,
     [property: JsonPropertyName("text")] string Text,
     [property: JsonPropertyName("duration_sec")] double DurationSec = 0.0,
-    [property: JsonPropertyName("language")] string Language = "");
+    [property: JsonPropertyName("language")] string Language = "",
+    [property: JsonPropertyName("is_important")] bool IsImportant = false);
+
+public sealed record HeatmapTopic(
+    [property: JsonPropertyName("title")] string Title,
+    [property: JsonPropertyName("intensity")] int Intensity,
+    [property: JsonPropertyName("category")] string Category,
+    [property: JsonPropertyName("summary")] string Summary,
+    [property: JsonPropertyName("speakers")] IReadOnlyList<string> Speakers,
+    [property: JsonPropertyName("adr_ids")] IReadOnlyList<string> AdrIds,
+    [property: JsonPropertyName("important_quotes")] int ImportantQuotes,
+    [property: JsonPropertyName("time_slot")] string TimeSlot);
+
+public sealed record HeatmapTimelinePoint(
+    [property: JsonPropertyName("label")] string Label,
+    [property: JsonPropertyName("intensity")] int Intensity,
+    [property: JsonPropertyName("topic")] string Topic);
+
+public sealed record MeetingHeatmap(
+    [property: JsonPropertyName("generated_at")] long GeneratedAt,
+    [property: JsonPropertyName("summary")] string Summary,
+    [property: JsonPropertyName("topics")] IReadOnlyList<HeatmapTopic> Topics,
+    [property: JsonPropertyName("timeline")] IReadOnlyList<HeatmapTimelinePoint> Timeline);
 
 public sealed record InsightRecord(
     [property: JsonPropertyName("id")] long Id,

@@ -123,6 +123,90 @@ public sealed class MeetingStoreTests : IDisposable
         Assert.Throws<KeyNotFoundException>(() => store.ExportMeetingMarkdown("nonexistent-id"));
     }
 
+    [Fact]
+    public void LegacySchemaMigration_UserNotes_ImportantSegments_RenameSpeaker_AndMarkdownExport()
+    {
+        // Create a pre-migration legacy database missing user_notes, heatmap_json, and is_important.
+        using (var conn = new SqliteConnection($"Data Source={_dbPath};Pooling=False"))
+        {
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                CREATE TABLE meetings (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    language TEXT NOT NULL,
+                    adr_dir TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'active',
+                    created_at REAL NOT NULL,
+                    ended_at REAL,
+                    rolling_summary TEXT NOT NULL DEFAULT '',
+                    final_minutes TEXT NOT NULL DEFAULT ''
+                );
+                CREATE TABLE segments (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    meeting_id TEXT NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+                    timestamp REAL NOT NULL,
+                    channel TEXT NOT NULL,
+                    speaker TEXT NOT NULL,
+                    text TEXT NOT NULL,
+                    duration_sec REAL NOT NULL DEFAULT 0.0,
+                    language TEXT NOT NULL DEFAULT ''
+                );
+                INSERT INTO meetings (id, title, role, language, created_at)
+                VALUES ('legacy000001', 'Reunión Legacy', 'participant', 'es', 1700000000.0);
+                INSERT INTO segments (meeting_id, timestamp, channel, speaker, text)
+                VALUES ('legacy000001', 1700000010.0, 'remote', 'Otros', 'Revisemos ADR-0001 hoy.');
+                """;
+            cmd.ExecuteNonQuery();
+        }
+
+        // Opening MeetingStore twice verifies safe ALTER TABLE migration + duplicate column idempotency.
+        using (var firstOpen = new MeetingStore(_dbPath))
+        {
+            var migrated = firstOpen.GetMeeting("legacy000001");
+            Assert.NotNull(migrated);
+            Assert.Equal("", migrated.UserNotes);
+            Assert.Equal("", migrated.HeatmapJson);
+        }
+
+        using var store = new MeetingStore(_dbPath);
+        var existingSegs = store.ListSegments("legacy000001");
+        Assert.Single(existingSegs);
+        Assert.False(existingSegs[0].IsImportant);
+
+        var updatedMeeting = store.UpdateMeeting(
+            "legacy000001",
+            userNotes: "- Confirmar ventana de despliegue con Carlos.\n- Vigilar ADR-0001.",
+            finalMinutes: "## Acta editada\n- Aprobado.",
+            heatmapJson: "{\"generated_at\":1735600000,\"summary\":\"ok\",\"topics\":[],\"timeline\":[]}");
+        Assert.NotNull(updatedMeeting);
+        Assert.Contains("ventana de despliegue", updatedMeeting.UserNotes);
+        Assert.Contains("Acta editada", updatedMeeting.FinalMinutes);
+        Assert.Contains("1735600000", updatedMeeting.HeatmapJson);
+
+        var s2 = store.AddSegment("legacy000001", "Otros", "Gracias por la confirmación.", channel: "remote", timestamp: 1700000020.0);
+        var patchedSeg = store.UpdateSegment(existingSegs[0].Id, isImportant: true, text: "Revisemos ADR-0001 hoy mismo.");
+        Assert.NotNull(patchedSeg);
+        Assert.True(patchedSeg.IsImportant);
+        Assert.Equal("Revisemos ADR-0001 hoy mismo.", patchedSeg.Text);
+        Assert.Null(store.UpdateSegment(999999, isImportant: true));
+
+        var renamedCount = store.RenameSpeaker("legacy000001", "Otros", "Carlos");
+        Assert.Equal(2, renamedCount);
+
+        var afterRename = store.ListSegments("legacy000001");
+        Assert.All(afterRename, seg => Assert.Equal("Carlos", seg.Speaker));
+        Assert.Equal(s2.Id, afterRename[1].Id);
+
+        var md = store.ExportMeetingMarkdown("legacy000001");
+        Assert.Contains("## Mis notas", md);
+        Assert.Contains("Confirmar ventana de despliegue con Carlos.", md);
+        Assert.Contains("[★] **Carlos:** Revisemos ADR-0001 hoy mismo.", md);
+        Assert.DoesNotContain("[★] **Carlos:** Gracias por la confirmación.", md);
+    }
+
     public void Dispose()
     {
         try { Directory.Delete(_tempDir, recursive: true); } catch { }

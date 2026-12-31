@@ -23,7 +23,8 @@ public static class RolePrompts
                 .FromUnixTimeMilliseconds((long)(seg.Timestamp * 1000.0))
                 .ToLocalTime()
                 .ToString("HH:mm:ss", CultureInfo.InvariantCulture);
-            lines.Add($"[{ts}] {seg.Speaker}: {seg.Text}");
+            var marker = seg.IsImportant ? " [★ IMPORTANTE]" : "";
+            lines.Add($"[{ts}]{marker} {seg.Speaker}: {seg.Text}");
         }
 
         var joined = string.Join('\n', lines);
@@ -42,7 +43,8 @@ public static class RolePrompts
         string rollingSummary,
         IReadOnlyList<TranscriptSegment> recentSegments,
         string adrContext = "",
-        string userNote = "")
+        string userNote = "",
+        string userNotes = "")
     {
         var transcriptBlock = FormatTranscript(recentSegments);
         var summaryBlock = string.IsNullOrWhiteSpace(rollingSummary)
@@ -70,6 +72,11 @@ public static class RolePrompts
             $"Reunión: {meetingTitle}\n\n" +
             $"## Resumen acumulado hasta ahora\n{summaryBlock}\n\n" +
             $"## Transcripción reciente\n{transcriptBlock}\n";
+
+        if (!string.IsNullOrWhiteSpace(userNotes))
+        {
+            contextHeader += $"\n## Notas manuales del usuario\n{userNotes.Trim()}\n";
+        }
 
         var instruction = action switch
         {
@@ -118,6 +125,16 @@ public static class RolePrompts
                       "(ADRs existentes afectados, contradicciones detectadas y nuevos ADRs propuestos)."
                     : ""),
 
+            ActionName.ExplainContext =>
+                "El usuario ha seleccionado una palabra, frase o fragmento de la transcripción y pide contexto inmediato. " +
+                "Responde en Markdown conciso (máximo ~8 líneas), fundamentado en la transcripción, las notas manuales del usuario" +
+                (role == RoleName.Participant ? " y los ADRs cargados" : "") + ":\n" +
+                "- **Qué significa aquí**: definición o significado exacto dentro de esta reunión.\n" +
+                "- **Por qué importa**: impacto práctico, decisión o dependencia en juego.\n" +
+                (role == RoleName.Participant
+                    ? "- **Contexto ADR / riesgos**: `ADR-XXXX` relacionado o riesgo técnico a tener en cuenta."
+                    : "- **Contexto / riesgos**: dependencias o puntos abiertos relevantes en lo hablado."),
+
             ActionName.Custom =>
                 "Responde a la consulta específica del usuario basándote en la reunión" +
                 (role == RoleName.Participant ? " y en los ADRs cargados." : "."),
@@ -128,7 +145,9 @@ public static class RolePrompts
 
         if (!string.IsNullOrWhiteSpace(userNote))
         {
-            instruction += $"\n\nNota / pregunta adicional del usuario:\n{userNote.Trim()}";
+            instruction += action == ActionName.ExplainContext
+                ? $"\n\nFragmento / término señalado por el usuario:\n{userNote.Trim()}"
+                : $"\n\nNota / pregunta adicional del usuario:\n{userNote.Trim()}";
         }
 
         return

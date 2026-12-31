@@ -69,8 +69,9 @@ public sealed class ApiE2ETests : IDisposable
 
         public List<IReadOnlyList<ChatMessage>> CapturedCalls { get; } = [];
         public string[] NextTokens { get; set; } = ["Según ", "ADR-0004 ", "mantenemos .NET C#."];
+        public bool Configured { get; set; } = true;
 
-        public bool IsConfigured() => true;
+        public bool IsConfigured() => Configured;
 
         public Task<string> CompleteAsync(
             IReadOnlyList<ChatMessage> messages,
@@ -456,6 +457,256 @@ public sealed class ApiE2ETests : IDisposable
         {
             Assert.Equal(meetingCId, doc.RootElement.GetProperty("meeting").GetProperty("id").GetString());
         }
+    }
+
+    [Fact]
+    public async Task V2Endpoints_NotesMinutesSegmentsSpeakersExplainContextTranscriptAndHeatmap_WorkEndToEnd()
+    {
+        using var client = _factory.CreateClient();
+        var wsClient = _factory.Server.CreateWebSocketClient();
+        using var ws = await wsClient.ConnectAsync(new Uri(_factory.Server.BaseAddress, "/ws"), CancellationToken.None);
+
+        // 1. Create a draft meeting and add segments.
+        var createResp = await client.PostAsJsonAsync("/api/meetings", new
+        {
+            title = "Comité Arquitectura V2",
+            role = "participant",
+            language = "es",
+        });
+        Assert.Equal(HttpStatusCode.OK, createResp.StatusCode);
+        string meetingId;
+        using (var doc = JsonDocument.Parse(await createResp.Content.ReadAsStringAsync()))
+        {
+            meetingId = doc.RootElement.GetProperty("meeting").GetProperty("id").GetString()!;
+        }
+
+        long seg1Id, seg2Id, seg3Id;
+        using (var r1 = await client.PostAsJsonAsync("/api/transcript/manual", new
+        {
+            meeting_id = meetingId,
+            speaker = "Otros",
+            text = "Hola soy Carlos, propongo revisar ADR-0001 para reducir latencia.",
+        }))
+        using (var d1 = JsonDocument.Parse(await r1.Content.ReadAsStringAsync()))
+            seg1Id = d1.RootElement.GetProperty("segment").GetProperty("id").GetInt64();
+
+        using (var r2 = await client.PostAsJsonAsync("/api/transcript/manual", new
+        {
+            meeting_id = meetingId,
+            speaker = "Otros",
+            text = "También veo un riesgo de bloqueo si migramos el servicio sin pruebas.",
+        }))
+        using (var d2 = JsonDocument.Parse(await r2.Content.ReadAsStringAsync()))
+            seg2Id = d2.RootElement.GetProperty("segment").GetProperty("id").GetInt64();
+
+        using (var r3 = await client.PostAsJsonAsync("/api/transcript/manual", new
+        {
+            meeting_id = meetingId,
+            speaker = "Yo",
+            text = "Gracias Carlos, acordamos mantener .NET C# y preparar la tarea para el lunes.",
+        }))
+        using (var d3 = JsonDocument.Parse(await r3.Content.ReadAsStringAsync()))
+            seg3Id = d3.RootElement.GetProperty("segment").GetProperty("id").GetInt64();
+
+        // 2. PATCH /api/meetings/{id} updating title, user_notes, and final_minutes -> broadcasts meeting_updated.
+        var patchMeetingResp = await client.PatchAsJsonAsync($"/api/meetings/{meetingId}", new
+        {
+            title = "Comité Arquitectura V2 (Editado)",
+            user_notes = "- Confirmar presupuesto con Carlos.\n- Citar ADR-0001 en el acta.",
+            final_minutes = "## Acta Final Editada\n- Se mantiene .NET C#.",
+        });
+        Assert.Equal(HttpStatusCode.OK, patchMeetingResp.StatusCode);
+        using (var doc = JsonDocument.Parse(await patchMeetingResp.Content.ReadAsStringAsync()))
+        {
+            var m = doc.RootElement.GetProperty("meeting");
+            Assert.Equal("Comité Arquitectura V2 (Editado)", m.GetProperty("title").GetString());
+            Assert.Contains("presupuesto con Carlos", m.GetProperty("user_notes").GetString());
+            Assert.Contains("Acta Final Editada", m.GetProperty("final_minutes").GetString());
+        }
+
+        var meetingUpdatedEvt = await ReceiveWsEventOfTypeAsync(ws, "meeting_updated", maxMessages: 10);
+        Assert.Equal(meetingId, meetingUpdatedEvt.GetProperty("meeting_id").GetString());
+        Assert.Contains("Acta Final Editada", meetingUpdatedEvt.GetProperty("meeting").GetProperty("final_minutes").GetString());
+
+        // 3. PATCH /api/segments/{id} marking important + editing text -> broadcasts segment_updated.
+        var patchSegResp = await client.PatchAsJsonAsync($"/api/segments/{seg1Id}", new
+        {
+            is_important = true,
+            text = "Hola soy Carlos, propongo revisar ADR-0001 para reducir latencia p95.",
+        });
+        Assert.Equal(HttpStatusCode.OK, patchSegResp.StatusCode);
+        using (var doc = JsonDocument.Parse(await patchSegResp.Content.ReadAsStringAsync()))
+        {
+            var seg = doc.RootElement.GetProperty("segment");
+            Assert.True(seg.GetProperty("is_important").GetBoolean());
+            Assert.Contains("latencia p95", seg.GetProperty("text").GetString());
+        }
+
+        var segUpdatedEvt = await ReceiveWsEventOfTypeAsync(ws, "segment_updated", maxMessages: 10);
+        Assert.Equal(meetingId, segUpdatedEvt.GetProperty("meeting_id").GetString());
+        Assert.Equal(seg1Id, segUpdatedEvt.GetProperty("segment").GetProperty("id").GetInt64());
+        Assert.True(segUpdatedEvt.GetProperty("segment").GetProperty("is_important").GetBoolean());
+
+        // 4. POST /api/meetings/{id}/identify-speakers with LLM configured -> applies conservative JSON & broadcasts segments_replaced.
+        _fakeLlm.NextTokens = [$"[{{\"id\": {seg1Id}, \"speaker\": \"Carlos\"}}]"];
+        var identifyResp = await client.PostAsync($"/api/meetings/{meetingId}/identify-speakers", null);
+        Assert.Equal(HttpStatusCode.OK, identifyResp.StatusCode);
+        using (var doc = JsonDocument.Parse(await identifyResp.Content.ReadAsStringAsync()))
+        {
+            Assert.Equal(1, doc.RootElement.GetProperty("updated_count").GetInt32());
+            var segs = doc.RootElement.GetProperty("segments");
+            Assert.Equal("Carlos", segs[0].GetProperty("speaker").GetString());
+            Assert.Equal("Otros", segs[1].GetProperty("speaker").GetString());
+        }
+
+        var identifiedEvt = await ReceiveWsEventOfTypeAsync(ws, "segments_replaced", maxMessages: 10);
+        Assert.Equal(meetingId, identifiedEvt.GetProperty("meeting_id").GetString());
+
+        // 5. POST /api/meetings/{id}/rename-speaker -> renames remaining "Otros" to "María" & broadcasts segments_replaced.
+        var renameResp = await client.PostAsJsonAsync($"/api/meetings/{meetingId}/rename-speaker", new
+        {
+            old_speaker = "Otros",
+            new_speaker = "María",
+        });
+        Assert.Equal(HttpStatusCode.OK, renameResp.StatusCode);
+        using (var doc = JsonDocument.Parse(await renameResp.Content.ReadAsStringAsync()))
+        {
+            Assert.Equal(1, doc.RootElement.GetProperty("updated_count").GetInt32());
+            var segs = doc.RootElement.GetProperty("segments");
+            Assert.Contains(segs.EnumerateArray(), s => s.GetProperty("id").GetInt64() == seg2Id && s.GetProperty("speaker").GetString() == "María");
+        }
+
+        var renamedEvt = await ReceiveWsEventOfTypeAsync(ws, "segments_replaced", maxMessages: 10);
+        Assert.Equal(meetingId, renamedEvt.GetProperty("meeting_id").GetString());
+
+        // 6. Contextual AI action explain_context via SSE -> injects user notes, [★ IMPORTANTE], and ADR context.
+        _fakeLlm.CapturedCalls.Clear();
+        _fakeLlm.NextTokens = ["- **Qué significa aquí**: Latencia p95 del pipeline STT según ADR-0001."];
+        var explainSse = await PostSseActionAsync(client, "explain_context", "latencia p95", meetingId);
+        Assert.Contains("ADR-0001", explainSse);
+        Assert.Contains("\"done\":true", explainSse);
+
+        Assert.Single(_fakeLlm.CapturedCalls);
+        var explainUserPrompt = _fakeLlm.CapturedCalls[0][1].Content;
+        Assert.Contains("## Notas manuales del usuario", explainUserPrompt);
+        Assert.Contains("Confirmar presupuesto con Carlos.", explainUserPrompt);
+        Assert.Contains("[★ IMPORTANTE]", explainUserPrompt);
+        Assert.Contains("latencia p95", explainUserPrompt);
+
+        // 7. GET /api/meetings/{id}/transcript -> complete formatted transcript with speakers, [★], and user notes.
+        var transcriptResp = await client.GetAsync($"/api/meetings/{meetingId}/transcript");
+        Assert.Equal(HttpStatusCode.OK, transcriptResp.StatusCode);
+        using (var doc = JsonDocument.Parse(await transcriptResp.Content.ReadAsStringAsync()))
+        {
+            var root = doc.RootElement;
+            Assert.Equal(meetingId, root.GetProperty("meeting_id").GetString());
+            Assert.Equal("Comité Arquitectura V2 (Editado)", root.GetProperty("title").GetString());
+            Assert.Equal(1, root.GetProperty("important_count").GetInt32());
+            Assert.Equal(3, root.GetProperty("segment_count").GetInt32());
+            var speakers = root.GetProperty("speakers").EnumerateArray().Select(e => e.GetString()).ToList();
+            Assert.Contains("Carlos", speakers);
+            Assert.Contains("María", speakers);
+            Assert.Contains("Yo", speakers);
+            var md = root.GetProperty("markdown").GetString()!;
+            Assert.Contains("## Mis notas", md);
+            Assert.Contains("Confirmar presupuesto con Carlos.", md);
+            Assert.Contains("[★] **Carlos:**", md);
+            Assert.Contains("**María:**", md);
+        }
+
+        // 8. POST /api/meetings/{id}/heatmap with LLM returning valid JSON -> normalizes, sorts desc, persists heatmap_json.
+        _fakeLlm.NextTokens =
+        [
+            """
+            {
+              "generated_at": 1735600123,
+              "summary": "El calor se concentró en latencia ADR-0001 y riesgo de migración.",
+              "topics": [
+                {
+                  "title": "Plan de tareas lunes",
+                  "intensity": 62,
+                  "category": "action",
+                  "summary": "Preparar pruebas el lunes.",
+                  "speakers": ["Yo"],
+                  "adr_ids": [],
+                  "important_quotes": 0,
+                  "time_slot": "09:15"
+                },
+                {
+                  "title": "Latencia STT y ADR-0001",
+                  "intensity": 92,
+                  "category": "adr",
+                  "summary": "Revisión crítica de latencia p95.",
+                  "speakers": ["Carlos", "Yo"],
+                  "adr_ids": ["ADR-0001"],
+                  "important_quotes": 1,
+                  "time_slot": "09:10"
+                }
+              ],
+              "timeline": [
+                { "label": "09:10", "intensity": 92, "topic": "ADR-0001" },
+                { "label": "09:15", "intensity": 62, "topic": "Tareas" }
+              ]
+            }
+            """,
+        ];
+        var heatmapResp = await client.PostAsync($"/api/meetings/{meetingId}/heatmap", null);
+        Assert.Equal(HttpStatusCode.OK, heatmapResp.StatusCode);
+        using (var doc = JsonDocument.Parse(await heatmapResp.Content.ReadAsStringAsync()))
+        {
+            Assert.Equal(meetingId, doc.RootElement.GetProperty("meeting_id").GetString());
+            var hm = doc.RootElement.GetProperty("heatmap");
+            Assert.Equal(1735600123L, hm.GetProperty("generated_at").GetInt64());
+            var topics = hm.GetProperty("topics");
+            Assert.Equal(2, topics.GetArrayLength());
+            // Sorted descending by intensity!
+            Assert.Equal(92, topics[0].GetProperty("intensity").GetInt32());
+            Assert.Equal("Latencia STT y ADR-0001", topics[0].GetProperty("title").GetString());
+            Assert.Equal(62, topics[1].GetProperty("intensity").GetInt32());
+        }
+
+        // Verify heatmap_json was persisted in GET /api/meetings/{id}.
+        var getAfterHm = await client.GetAsync($"/api/meetings/{meetingId}");
+        using (var doc = JsonDocument.Parse(await getAfterHm.Content.ReadAsStringAsync()))
+        {
+            var hmJson = doc.RootElement.GetProperty("meeting").GetProperty("heatmap_json").GetString()!;
+            Assert.Contains("Latencia STT y ADR-0001", hmJson);
+        }
+
+        // 9. Test unconfigured LLM fallback paths for both identify-speakers and heatmap!
+        _fakeLlm.Configured = false;
+        var identifyNoLlm = await client.PostAsync($"/api/meetings/{meetingId}/identify-speakers", null);
+        Assert.Equal(HttpStatusCode.OK, identifyNoLlm.StatusCode);
+        using (var doc = JsonDocument.Parse(await identifyNoLlm.Content.ReadAsStringAsync()))
+        {
+            Assert.Equal(0, doc.RootElement.GetProperty("updated_count").GetInt32());
+            Assert.Equal(
+                "Configura un proveedor IA para identificar hablantes automáticamente.",
+                doc.RootElement.GetProperty("note").GetString());
+        }
+
+        var fallbackHeatmapResp = await client.PostAsync($"/api/meetings/{meetingId}/heatmap", null);
+        Assert.Equal(HttpStatusCode.OK, fallbackHeatmapResp.StatusCode);
+        using (var doc = JsonDocument.Parse(await fallbackHeatmapResp.Content.ReadAsStringAsync()))
+        {
+            var hm = doc.RootElement.GetProperty("heatmap");
+            Assert.True(hm.GetProperty("generated_at").GetInt64() > 0);
+            Assert.False(string.IsNullOrWhiteSpace(hm.GetProperty("summary").GetString()));
+            var topics = hm.GetProperty("topics");
+            Assert.True(topics.GetArrayLength() >= 2);
+            var prevIntensity = 101;
+            foreach (var t in topics.EnumerateArray())
+            {
+                var intensity = t.GetProperty("intensity").GetInt32();
+                Assert.InRange(intensity, 1, 100);
+                Assert.True(intensity <= prevIntensity, "Topics must be sorted descending by intensity.");
+                prevIntensity = intensity;
+            }
+            Assert.True(hm.GetProperty("timeline").GetArrayLength() >= 1);
+            Assert.True(seg3Id > 0);
+        }
+
+        await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "v2-test-done", CancellationToken.None);
     }
 
     private static async Task<string> PostSseActionAsync(HttpClient client, string action, string userNote, string meetingId)

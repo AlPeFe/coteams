@@ -1,9 +1,11 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Coteams.Configuration;
@@ -23,6 +25,14 @@ public sealed class MeetingEngine : IDisposable
     };
 
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+    private static readonly Regex AdrIdRegex = new(@"\bADR-\d{3,4}\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly string[] DecisionKeywords = ["acordamos", "decisión", "decision", "decidimos", "aprobado", "cerramos", "confirmamos", "mantener", "elegimos", "definimos", "acuerdo", "consenso"];
+    private static readonly string[] RiskKeywords = ["riesgo", "bloqueo", "problema", "choca", "conflicto", "alerta", "fallo", "deuda", "incidencia", "cuidado", "migrar", "peligro", "urgente", "crítico", "critico"];
+    private static readonly string[] ActionKeywords = ["acción", "accion", "tarea", "revisar", "lunes", "martes", "miércoles", "miercoles", "jueves", "viernes", "responsable", "entregar", "preparar", "enviar", "crear", "pendiente", "próximo", "proximo"];
+    private static readonly HashSet<string> ValidHeatmapCategories = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "decision", "risk", "action", "adr", "context",
+    };
 
     private readonly ILogger<MeetingEngine>? _logger;
     private readonly SemaphoreSlim _lifecycleGate = new(1, 1);
@@ -228,6 +238,7 @@ public sealed class MeetingEngine : IDisposable
 
         return string.IsNullOrWhiteSpace(m.RollingSummary) &&
                string.IsNullOrWhiteSpace(m.FinalMinutes) &&
+               string.IsNullOrWhiteSpace(m.UserNotes) &&
                Store.ListSegments(meetingId).Count == 0 &&
                Store.ListInsights(meetingId).Count == 0;
     }
@@ -890,7 +901,7 @@ public sealed class MeetingEngine : IDisposable
         var role = CurrentRole;
         var segments = Store.ListSegments(mid);
         var recentSegments = segments.Count > 25 ? segments.GetRange(segments.Count - 25, 25) : segments;
-        var recentForQuery = string.Join(' ', recentSegments.Select(s => s.Text)) + " " + userNote;
+        var recentForQuery = string.Join(' ', recentSegments.Select(s => s.Text)) + " " + meeting.UserNotes + " " + userNote;
         var adrContext = role == RoleName.Participant ? Adrs.BuildContextBlock(recentForQuery) : "";
 
         var messages = RolePrompts.BuildMessages(
@@ -900,7 +911,8 @@ public sealed class MeetingEngine : IDisposable
             rollingSummary: meeting.RollingSummary,
             recentSegments: segments,
             adrContext: adrContext,
-            userNote: userNote);
+            userNote: userNote,
+            userNotes: meeting.UserNotes);
 
         var chosenModel = action == ActionName.FinalMinutes
             ? Settings.EffectiveDeepModel
@@ -925,6 +937,867 @@ public sealed class MeetingEngine : IDisposable
 
             Broadcast(new { type = "insight", meeting_id = mid, insight });
         }
+    }
+
+    public MeetingRecord? UpdateMeetingDetails(
+        string meetingId,
+        string? title = null,
+        string? userNotes = null,
+        string? finalMinutes = null)
+    {
+        var updated = Store.UpdateMeeting(
+            meetingId,
+            title: title?.Trim(),
+            userNotes: userNotes,
+            finalMinutes: finalMinutes);
+        if (updated is null)
+        {
+            return null;
+        }
+
+        Broadcast(new { type = "meeting_updated", meeting_id = updated.Id, meeting = updated });
+        return updated;
+    }
+
+    public TranscriptSegment? UpdateSegment(
+        long segmentId,
+        bool? isImportant = null,
+        string? speaker = null,
+        string? text = null)
+    {
+        var updated = Store.UpdateSegment(
+            segmentId,
+            isImportant: isImportant,
+            speaker: speaker?.Trim(),
+            text: text?.Trim());
+        if (updated is null)
+        {
+            return null;
+        }
+
+        Broadcast(new { type = "segment_updated", meeting_id = updated.MeetingId, segment = updated });
+        return updated;
+    }
+
+    public (int UpdatedCount, List<TranscriptSegment> Segments)? RenameSpeaker(
+        string meetingId,
+        string oldSpeaker,
+        string newSpeaker)
+    {
+        if (Store.GetMeeting(meetingId) is null)
+        {
+            return null;
+        }
+
+        var updatedCount = Store.RenameSpeaker(meetingId, oldSpeaker.Trim(), newSpeaker.Trim());
+        var segments = Store.ListSegments(meetingId);
+        Broadcast(new { type = "segments_replaced", meeting_id = meetingId, segments });
+        return (updatedCount, segments);
+    }
+
+    public async Task<IdentifySpeakersResult?> IdentifySpeakersAsync(
+        string meetingId,
+        CancellationToken cancellationToken = default)
+    {
+        var meeting = Store.GetMeeting(meetingId);
+        if (meeting is null)
+        {
+            return null;
+        }
+
+        var segments = Store.ListSegments(meetingId);
+        if (!Llm.IsConfigured())
+        {
+            return new IdentifySpeakersResult(
+                UpdatedCount: 0,
+                Segments: segments,
+                Note: "Configura un proveedor IA para identificar hablantes automáticamente.");
+        }
+
+        var genericById = segments
+            .Where(s => IsGenericSpeaker(s.Speaker))
+            .ToDictionary(s => s.Id);
+
+        if (genericById.Count == 0)
+        {
+            return new IdentifySpeakersResult(
+                UpdatedCount: 0,
+                Segments: segments,
+                Note: "No hay segmentos genéricos de 'Otros' para identificar.");
+        }
+
+        var sb = new StringBuilder();
+        sb.AppendLine($"Reunión: {meeting.Title}");
+        if (!string.IsNullOrWhiteSpace(meeting.UserNotes))
+        {
+            sb.AppendLine();
+            sb.AppendLine("## Notas del usuario");
+            sb.AppendLine(meeting.UserNotes.Trim());
+        }
+        sb.AppendLine();
+        sb.AppendLine("## Segmentos");
+        foreach (var seg in segments)
+        {
+            var ts = FormatLocalTime(seg.Timestamp, "HH:mm:ss");
+            sb.AppendLine($"[id={seg.Id}] [{ts}] {seg.Speaker}: {seg.Text}");
+        }
+
+        var messages = new List<ChatMessage>
+        {
+            new(
+                "system",
+                "Eres un analizador conservador de transcripciones de reuniones. " +
+                "Tu tarea es inferir el nombre real del hablante ÚNICAMENTE para segmentos marcados como 'Otros' " +
+                "cuando existan pistas conversacionales claras y de alta confianza (por ejemplo: 'gracias Carlos', " +
+                "'como decía María', autopresentaciones o turnos dirigidos inequívocos). " +
+                "No adivines ni renombres segmentos si hay duda. " +
+                "Responde EXCLUSIVAMENTE con un array JSON válido sin texto adicional ni bloques markdown: " +
+                "[{\"id\": 12, \"speaker\": \"Carlos\"}] o [] si no hay asignaciones con alta confianza."),
+            new("user", sb.ToString()),
+        };
+
+        string raw;
+        try
+        {
+            raw = await Llm.CompleteAsync(messages, temperature: 0.1, maxTokens: 1024, cancellationToken: cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning(ex, "Speaker identification LLM call failed for meeting {MeetingId}", meetingId);
+            return new IdentifySpeakersResult(
+                UpdatedCount: 0,
+                Segments: segments,
+                Note: $"No se pudo consultar el proveedor IA: {ex.Message}");
+        }
+
+        var candidates = ParseSpeakerIdentifications(raw);
+        var updatedCount = 0;
+        foreach (var (segId, proposedSpeaker) in candidates)
+        {
+            if (!genericById.ContainsKey(segId))
+            {
+                continue;
+            }
+
+            var cleanSpeaker = proposedSpeaker.Trim();
+            if (string.IsNullOrWhiteSpace(cleanSpeaker) ||
+                cleanSpeaker.Length > 60 ||
+                IsGenericSpeaker(cleanSpeaker))
+            {
+                continue;
+            }
+
+            if (Store.UpdateSegment(segId, speaker: cleanSpeaker) is not null)
+            {
+                updatedCount++;
+            }
+        }
+
+        var refreshed = Store.ListSegments(meetingId);
+        if (updatedCount > 0)
+        {
+            Broadcast(new { type = "segments_replaced", meeting_id = meetingId, segments = refreshed });
+        }
+
+        var note = updatedCount > 0
+            ? $"Se identificaron {updatedCount} segmentos con alta confianza."
+            : "No se encontraron pistas conversacionales con suficiente confianza para renombrar hablantes.";
+
+        return new IdentifySpeakersResult(updatedCount, refreshed, note);
+    }
+
+    public MeetingTranscriptResult? BuildTranscriptPayload(string meetingId)
+    {
+        var meeting = Store.GetMeeting(meetingId);
+        if (meeting is null)
+        {
+            return null;
+        }
+
+        var segments = Store.ListSegments(meetingId);
+        var speakers = segments
+            .Select(s => s.Speaker)
+            .Where(s => !string.IsNullOrWhiteSpace(s))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        var importantCount = segments.Count(s => s.IsImportant);
+
+        var started = FormatLocalTime(meeting.CreatedAt, "yyyy-MM-dd HH:mm");
+        var lines = new List<string>
+        {
+            $"# {meeting.Title}",
+            "",
+            $"- **Fecha:** {started}",
+            $"- **Intervenciones:** {segments.Count}",
+            $"- **Destacadas [★]:** {importantCount}",
+        };
+
+        if (speakers.Count > 0)
+        {
+            lines.Add($"- **Hablantes:** {string.Join(", ", speakers)}");
+        }
+        lines.Add("");
+
+        if (!string.IsNullOrWhiteSpace(meeting.UserNotes))
+        {
+            lines.Add("## Mis notas");
+            lines.Add("");
+            lines.Add(meeting.UserNotes.Trim());
+            lines.Add("");
+        }
+
+        lines.Add("## Transcripción completa");
+        lines.Add("");
+        if (segments.Count == 0)
+        {
+            lines.Add("_Sin segmentos transcritos._");
+        }
+        else
+        {
+            foreach (var seg in segments)
+            {
+                var ts = FormatLocalTime(seg.Timestamp, "HH:mm:ss");
+                var star = seg.IsImportant ? "[★] " : "";
+                lines.Add($"- `[{ts}]` {star}**{seg.Speaker}:** {seg.Text}");
+            }
+        }
+        lines.Add("");
+
+        return new MeetingTranscriptResult(
+            MeetingId: meeting.Id,
+            Title: meeting.Title,
+            Markdown: string.Join('\n', lines),
+            Speakers: speakers,
+            ImportantCount: importantCount,
+            SegmentCount: segments.Count);
+    }
+
+    public async Task<MeetingHeatmap?> GenerateHeatmapAsync(
+        string meetingId,
+        CancellationToken cancellationToken = default)
+    {
+        var meeting = Store.GetMeeting(meetingId);
+        if (meeting is null)
+        {
+            return null;
+        }
+
+        var segments = Store.ListSegments(meetingId);
+        var insights = Store.ListInsights(meetingId);
+        var deterministic = BuildDeterministicHeatmap(meeting, segments, insights);
+
+        MeetingHeatmap? finalHeatmap = null;
+        var hasContent = segments.Count > 0 ||
+                         !string.IsNullOrWhiteSpace(meeting.UserNotes) ||
+                         !string.IsNullOrWhiteSpace(meeting.RollingSummary) ||
+                         !string.IsNullOrWhiteSpace(meeting.FinalMinutes);
+
+        if (Llm.IsConfigured() && hasContent)
+        {
+            finalHeatmap = await TryGenerateHeatmapWithLlmAsync(meeting, segments, deterministic, cancellationToken);
+        }
+
+        finalHeatmap ??= deterministic;
+
+        var heatmapJson = JsonSerializer.Serialize(finalHeatmap, ApiJsonOptions);
+        var updated = Store.UpdateMeeting(meetingId, heatmapJson: heatmapJson);
+        if (updated is not null)
+        {
+            Broadcast(new { type = "meeting_updated", meeting_id = updated.Id, meeting = updated });
+        }
+
+        return finalHeatmap;
+    }
+
+    private async Task<MeetingHeatmap?> TryGenerateHeatmapWithLlmAsync(
+        MeetingRecord meeting,
+        List<TranscriptSegment> segments,
+        MeetingHeatmap fallback,
+        CancellationToken cancellationToken)
+    {
+        var transcriptBlock = RolePrompts.FormatTranscript(segments, maxChars: 18000);
+        var userPrompt = new StringBuilder();
+        userPrompt.AppendLine($"Reunión: {meeting.Title}");
+        if (!string.IsNullOrWhiteSpace(meeting.RollingSummary))
+        {
+            userPrompt.AppendLine();
+            userPrompt.AppendLine("## Resumen");
+            userPrompt.AppendLine(meeting.RollingSummary.Trim());
+        }
+        if (!string.IsNullOrWhiteSpace(meeting.UserNotes))
+        {
+            userPrompt.AppendLine();
+            userPrompt.AppendLine("## Notas manuales del usuario");
+            userPrompt.AppendLine(meeting.UserNotes.Trim());
+        }
+        userPrompt.AppendLine();
+        userPrompt.AppendLine("## Transcripción");
+        userPrompt.AppendLine(transcriptBlock);
+
+        var messages = new List<ChatMessage>
+        {
+            new(
+                "system",
+                "Genera un mapa de calor (heatmap) de importancia de la reunión en español. " +
+                "Responde EXCLUSIVAMENTE con un objeto JSON válido (sin markdown ni texto extra) con este esquema exacto:\n" +
+                "{\n" +
+                "  \"generated_at\": 1735600000,\n" +
+                "  \"summary\": \"Resumen de 1-2 líneas sobre dónde se concentró la importancia\",\n" +
+                "  \"topics\": [\n" +
+                "    {\n" +
+                "      \"title\": \"Nombre corto del tema\",\n" +
+                "      \"intensity\": 88,\n" +
+                "      \"category\": \"decision|risk|action|adr|context\",\n" +
+                "      \"summary\": \"Explicación clara en 1-2 frases\",\n" +
+                "      \"speakers\": [\"Yo\", \"Carlos\"],\n" +
+                "      \"adr_ids\": [\"ADR-0001\"],\n" +
+                "      \"important_quotes\": 2,\n" +
+                "      \"time_slot\": \"09:12\"\n" +
+                "    }\n" +
+                "  ],\n" +
+                "  \"timeline\": [\n" +
+                "    { \"label\": \"09:00\", \"intensity\": 35, \"topic\": \"Inicio y contexto\" }\n" +
+                "  ]\n" +
+                "}\n" +
+                "Reglas: intensity es un entero 1-100; ordena topics de mayor a menor intensity; " +
+                "prioriza segmentos marcados con [★ IMPORTANTE], ADRs citados, decisiones, riesgos y acciones."),
+            new("user", userPrompt.ToString()),
+        };
+
+        try
+        {
+            var raw = await Llm.CompleteAsync(messages, temperature: 0.2, maxTokens: 1400, cancellationToken: cancellationToken);
+            return ParseAndNormalizeHeatmap(raw, fallback);
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogDebug(ex, "Heatmap LLM generation failed; falling back to deterministic heatmap");
+            return null;
+        }
+    }
+
+    private static MeetingHeatmap? ParseAndNormalizeHeatmap(string raw, MeetingHeatmap fallback)
+    {
+        var json = ExtractJsonBlock(raw, '{', '}');
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return null;
+            }
+
+            var generatedAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            if (root.TryGetProperty("generated_at", out var genEl) &&
+                genEl.ValueKind == JsonValueKind.Number &&
+                genEl.TryGetInt64(out var parsedTs) &&
+                parsedTs > 1_000_000_000)
+            {
+                generatedAt = parsedTs;
+            }
+
+            var summary = root.TryGetProperty("summary", out var sumEl) && sumEl.ValueKind == JsonValueKind.String
+                ? sumEl.GetString()?.Trim() ?? ""
+                : "";
+
+            var topics = new List<HeatmapTopic>();
+            if (root.TryGetProperty("topics", out var topicsEl) && topicsEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in topicsEl.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.Object)
+                    {
+                        continue;
+                    }
+
+                    var title = item.TryGetProperty("title", out var tEl) && tEl.ValueKind == JsonValueKind.String
+                        ? tEl.GetString()?.Trim() ?? ""
+                        : "";
+                    if (string.IsNullOrWhiteSpace(title))
+                    {
+                        continue;
+                    }
+
+                    var intensity = 50;
+                    if (item.TryGetProperty("intensity", out var iEl) && iEl.ValueKind == JsonValueKind.Number)
+                    {
+                        intensity = iEl.TryGetInt32(out var iv) ? iv : (int)Math.Round(iEl.GetDouble());
+                    }
+                    intensity = Math.Clamp(intensity, 1, 100);
+
+                    var rawCat = item.TryGetProperty("category", out var cEl) && cEl.ValueKind == JsonValueKind.String
+                        ? cEl.GetString()?.Trim().ToLowerInvariant() ?? "context"
+                        : "context";
+                    var category = ValidHeatmapCategories.Contains(rawCat) ? rawCat : "context";
+
+                    var topicSummary = item.TryGetProperty("summary", out var tsEl) && tsEl.ValueKind == JsonValueKind.String
+                        ? tsEl.GetString()?.Trim() ?? ""
+                        : "";
+                    if (string.IsNullOrWhiteSpace(topicSummary))
+                    {
+                        topicSummary = title;
+                    }
+
+                    var speakers = ReadStringArray(item, "speakers");
+                    var adrIds = ReadStringArray(item, "adr_ids")
+                        .Select(a => a.ToUpperInvariant())
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToList();
+
+                    var importantQuotes = 0;
+                    if (item.TryGetProperty("important_quotes", out var iqEl) &&
+                        iqEl.ValueKind == JsonValueKind.Number &&
+                        iqEl.TryGetInt32(out var iqVal))
+                    {
+                        importantQuotes = Math.Max(0, iqVal);
+                    }
+
+                    var timeSlot = item.TryGetProperty("time_slot", out var slotEl) && slotEl.ValueKind == JsonValueKind.String
+                        ? slotEl.GetString()?.Trim() ?? ""
+                        : "";
+                    if (string.IsNullOrWhiteSpace(timeSlot))
+                    {
+                        timeSlot = fallback.Topics.FirstOrDefault()?.TimeSlot ?? "00:00";
+                    }
+
+                    topics.Add(new HeatmapTopic(
+                        Title: title,
+                        Intensity: intensity,
+                        Category: category,
+                        Summary: topicSummary,
+                        Speakers: speakers,
+                        AdrIds: adrIds,
+                        ImportantQuotes: importantQuotes,
+                        TimeSlot: timeSlot));
+                }
+            }
+
+            if (topics.Count == 0)
+            {
+                return null;
+            }
+
+            topics.Sort((a, b) => b.Intensity.CompareTo(a.Intensity));
+
+            var timeline = new List<HeatmapTimelinePoint>();
+            if (root.TryGetProperty("timeline", out var tlEl) && tlEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var pt in tlEl.EnumerateArray())
+                {
+                    if (pt.ValueKind != JsonValueKind.Object)
+                    {
+                        continue;
+                    }
+
+                    var label = pt.TryGetProperty("label", out var lEl) && lEl.ValueKind == JsonValueKind.String
+                        ? lEl.GetString()?.Trim() ?? ""
+                        : "";
+                    var ptTopic = pt.TryGetProperty("topic", out var tpEl) && tpEl.ValueKind == JsonValueKind.String
+                        ? tpEl.GetString()?.Trim() ?? ""
+                        : "";
+                    if (string.IsNullOrWhiteSpace(label) || string.IsNullOrWhiteSpace(ptTopic))
+                    {
+                        continue;
+                    }
+
+                    var ptIntensity = 40;
+                    if (pt.TryGetProperty("intensity", out var piEl) && piEl.ValueKind == JsonValueKind.Number)
+                    {
+                        ptIntensity = piEl.TryGetInt32(out var piv) ? piv : (int)Math.Round(piEl.GetDouble());
+                    }
+
+                    timeline.Add(new HeatmapTimelinePoint(
+                        Label: label,
+                        Intensity: Math.Clamp(ptIntensity, 1, 100),
+                        Topic: ptTopic));
+                }
+            }
+
+            if (timeline.Count == 0)
+            {
+                timeline.AddRange(fallback.Timeline);
+            }
+
+            if (string.IsNullOrWhiteSpace(summary))
+            {
+                summary = fallback.Summary;
+            }
+
+            return new MeetingHeatmap(
+                GeneratedAt: generatedAt,
+                Summary: summary,
+                Topics: topics,
+                Timeline: timeline);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static MeetingHeatmap BuildDeterministicHeatmap(
+        MeetingRecord meeting,
+        List<TranscriptSegment> segments,
+        List<InsightRecord> insights)
+    {
+        var generatedAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var defaultSlot = FormatLocalTime(meeting.CreatedAt, "HH:mm");
+
+        if (segments.Count == 0)
+        {
+            var noteAdrs = ExtractAdrIds($"{meeting.UserNotes} {meeting.RollingSummary} {meeting.FinalMinutes}");
+            var hasNotes = !string.IsNullOrWhiteSpace(meeting.UserNotes) ||
+                           !string.IsNullOrWhiteSpace(meeting.RollingSummary) ||
+                           !string.IsNullOrWhiteSpace(meeting.FinalMinutes);
+            var baseIntensity = hasNotes ? (noteAdrs.Count > 0 ? 68 : 45) : 25;
+            var category = noteAdrs.Count > 0 ? "adr" : "context";
+            var summaryText = hasNotes
+                ? "Aún no hay transcripción de voz; el mapa refleja las notas y resúmenes registrados."
+                : "Reunión sin transcripción todavía; listo para registrar momentos clave.";
+
+            var singleTopic = new HeatmapTopic(
+                Title: hasNotes ? "Notas y contexto inicial" : "Inicio de reunión",
+                Intensity: baseIntensity,
+                Category: category,
+                Summary: hasNotes ? TruncateSnippet(meeting.UserNotes.Length > 0 ? meeting.UserNotes : meeting.RollingSummary, 160) : $"Sesión '{meeting.Title}' preparada.",
+                Speakers: [],
+                AdrIds: noteAdrs,
+                ImportantQuotes: 0,
+                TimeSlot: defaultSlot);
+
+            return new MeetingHeatmap(
+                GeneratedAt: generatedAt,
+                Summary: summaryText,
+                Topics: [singleTopic],
+                Timeline: [new HeatmapTimelinePoint(defaultSlot, baseIntensity, singleTopic.Title)]);
+        }
+
+        // Classify each segment and score its heat deterministically.
+        var grouped = new Dictionary<string, List<(TranscriptSegment Seg, int Score, List<string> Adrs)>>(StringComparer.Ordinal);
+        var scoredSegments = new List<(TranscriptSegment Seg, string Category, int Score, List<string> Adrs)>(segments.Count);
+
+        foreach (var seg in segments)
+        {
+            var lower = seg.Text.ToLowerInvariant();
+            var adrs = ExtractAdrIds(seg.Text);
+            var decisionHits = CountKeywordHits(lower, DecisionKeywords);
+            var riskHits = CountKeywordHits(lower, RiskKeywords);
+            var actionHits = CountKeywordHits(lower, ActionKeywords);
+
+            string category;
+            if (adrs.Count > 0)
+            {
+                category = "adr";
+            }
+            else if (riskHits > 0 && riskHits >= decisionHits)
+            {
+                category = "risk";
+            }
+            else if (decisionHits > 0)
+            {
+                category = "decision";
+            }
+            else if (actionHits > 0)
+            {
+                category = "action";
+            }
+            else
+            {
+                category = "context";
+            }
+
+            var score = 35
+                + (seg.IsImportant ? 28 : 0)
+                + (adrs.Count * 16)
+                + (decisionHits * 12)
+                + (riskHits * 14)
+                + (actionHits * 10)
+                + Math.Min(12, seg.Text.Length / 45);
+            score = Math.Clamp(score, 15, 100);
+
+            scoredSegments.Add((seg, category, score, adrs));
+            if (!grouped.TryGetValue(category, out var bucket))
+            {
+                bucket = [];
+                grouped[category] = bucket;
+            }
+            bucket.Add((seg, score, adrs));
+        }
+
+        var noteAdrIds = ExtractAdrIds(meeting.UserNotes);
+        var insightAdrIds = insights.SelectMany(i => ExtractAdrIds(i.Content)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+        var topics = new List<HeatmapTopic>();
+        foreach (var (category, items) in grouped)
+        {
+            var peak = items.OrderByDescending(x => x.Score).First();
+            var avgScore = items.Average(x => x.Score);
+            var importantCount = items.Count(x => x.Seg.IsImportant);
+            var densityBonus = Math.Min(15, (items.Count - 1) * 4);
+            var intensity = Math.Clamp((int)Math.Round(peak.Score * 0.65 + avgScore * 0.35 + densityBonus), 1, 100);
+
+            var speakers = items
+                .Select(x => x.Seg.Speaker)
+                .Where(s => !string.IsNullOrWhiteSpace(s))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            var adrs = items
+                .SelectMany(x => x.Adrs)
+                .Concat(category == "adr" ? noteAdrIds.Concat(insightAdrIds) : [])
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            var title = category switch
+            {
+                "adr" => adrs.Count > 0 ? $"Impacto arquitectónico ({string.Join(", ", adrs.Take(2))})" : "Impacto en ADRs",
+                "decision" => "Decisiones y acuerdos",
+                "risk" => "Riesgos y puntos de fricción",
+                "action" => "Acciones y próximos pasos",
+                _ => "Contexto y seguimiento",
+            };
+
+            var summarySnippet = TruncateSnippet(peak.Seg.Text, 150);
+            var topicSummary = items.Count == 1
+                ? $"{peak.Seg.Speaker}: {summarySnippet}"
+                : $"{items.Count} intervenciones clave (pico de {peak.Seg.Speaker}: \"{summarySnippet}\").";
+
+            topics.Add(new HeatmapTopic(
+                Title: title,
+                Intensity: intensity,
+                Category: category,
+                Summary: topicSummary,
+                Speakers: speakers,
+                AdrIds: adrs,
+                ImportantQuotes: importantCount,
+                TimeSlot: FormatLocalTime(peak.Seg.Timestamp, "HH:mm")));
+        }
+
+        if (!string.IsNullOrWhiteSpace(meeting.UserNotes))
+        {
+            var noteSnippet = TruncateSnippet(meeting.UserNotes, 150);
+            var noteIntensity = Math.Clamp(60 + noteAdrIds.Count * 12, 1, 100);
+            topics.Add(new HeatmapTopic(
+                Title: "Notas manuales destacadas",
+                Intensity: noteIntensity,
+                Category: noteAdrIds.Count > 0 ? "adr" : "context",
+                Summary: noteSnippet,
+                Speakers: ["Yo"],
+                AdrIds: noteAdrIds,
+                ImportantQuotes: 0,
+                TimeSlot: defaultSlot));
+        }
+
+        topics.Sort((a, b) => b.Intensity.CompareTo(a.Intensity));
+
+        // Build chronological timeline (up to 6 evenly spaced slots).
+        var bucketCount = Math.Min(6, scoredSegments.Count);
+        var timeline = new List<HeatmapTimelinePoint>(bucketCount);
+        for (var i = 0; i < bucketCount; i++)
+        {
+            var start = (int)Math.Floor(i * (double)scoredSegments.Count / bucketCount);
+            var end = (int)Math.Floor((i + 1) * (double)scoredSegments.Count / bucketCount);
+            if (end <= start)
+            {
+                end = Math.Min(scoredSegments.Count, start + 1);
+            }
+
+            var slice = scoredSegments.GetRange(start, end - start);
+            var peakItem = slice.OrderByDescending(x => x.Score).First();
+            var label = FormatLocalTime(slice[0].Seg.Timestamp, "HH:mm");
+            var pointTopic = peakItem.Category switch
+            {
+                "adr" => peakItem.Adrs.Count > 0 ? $"Revisión {peakItem.Adrs[0]}" : "Contraste ADR",
+                "decision" => "Acuerdo / decisión",
+                "risk" => "Riesgo detectado",
+                "action" => "Acción pendiente",
+                _ => TruncateSnippet(peakItem.Seg.Text, 36),
+            };
+            timeline.Add(new HeatmapTimelinePoint(
+                Label: label,
+                Intensity: Math.Clamp(peakItem.Score, 1, 100),
+                Topic: pointTopic));
+        }
+
+        var topTopic = topics[0];
+        var totalImportant = segments.Count(s => s.IsImportant);
+        var allAdrs = topics.SelectMany(t => t.AdrIds).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var summaryParts = new List<string>
+        {
+            $"Mayor intensidad en \"{topTopic.Title}\" ({topTopic.Intensity}/100) sobre {segments.Count} intervenciones.",
+        };
+        if (totalImportant > 0 || allAdrs.Count > 0)
+        {
+            var extras = new List<string>();
+            if (totalImportant > 0)
+            {
+                extras.Add($"{totalImportant} citas marcadas [★]");
+            }
+            if (allAdrs.Count > 0)
+            {
+                extras.Add($"ADRs citados: {string.Join(", ", allAdrs.Take(3))}");
+            }
+            summaryParts.Add(string.Join(" · ", extras) + ".");
+        }
+
+        return new MeetingHeatmap(
+            GeneratedAt: generatedAt,
+            Summary: string.Join(' ', summaryParts),
+            Topics: topics,
+            Timeline: timeline);
+    }
+
+    private static bool IsGenericSpeaker(string? speaker)
+    {
+        if (string.IsNullOrWhiteSpace(speaker))
+        {
+            return true;
+        }
+
+        var norm = speaker.Trim().ToLowerInvariant();
+        return norm is "otros" or "otro" or "remoto" or "unknown" or "desconocido" or "speaker";
+    }
+
+    private static List<(long Id, string Speaker)> ParseSpeakerIdentifications(string raw)
+    {
+        var result = new List<(long, string)>();
+        var json = ExtractJsonBlock(raw, '[', ']');
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return result;
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind != JsonValueKind.Array)
+            {
+                return result;
+            }
+
+            foreach (var item in doc.RootElement.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object)
+                {
+                    continue;
+                }
+
+                if (!item.TryGetProperty("id", out var idEl) ||
+                    idEl.ValueKind != JsonValueKind.Number ||
+                    !idEl.TryGetInt64(out var segId))
+                {
+                    continue;
+                }
+
+                if (!item.TryGetProperty("speaker", out var spEl) ||
+                    spEl.ValueKind != JsonValueKind.String)
+                {
+                    continue;
+                }
+
+                var speaker = spEl.GetString()?.Trim();
+                if (!string.IsNullOrWhiteSpace(speaker))
+                {
+                    result.Add((segId, speaker));
+                }
+            }
+        }
+        catch (JsonException)
+        {
+            // Ignore malformed LLM output.
+        }
+
+        return result;
+    }
+
+    private static string ExtractJsonBlock(string raw, char openChar, char closeChar)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return "";
+        }
+
+        var trimmed = raw.Trim();
+        var start = trimmed.IndexOf(openChar);
+        var end = trimmed.LastIndexOf(closeChar);
+        if (start < 0 || end <= start)
+        {
+            return "";
+        }
+
+        return trimmed[start..(end + 1)];
+    }
+
+    private static List<string> ReadStringArray(JsonElement obj, string propertyName)
+    {
+        var list = new List<string>();
+        if (!obj.TryGetProperty(propertyName, out var el) || el.ValueKind != JsonValueKind.Array)
+        {
+            return list;
+        }
+
+        foreach (var item in el.EnumerateArray())
+        {
+            if (item.ValueKind == JsonValueKind.String)
+            {
+                var val = item.GetString()?.Trim();
+                if (!string.IsNullOrWhiteSpace(val))
+                {
+                    list.Add(val);
+                }
+            }
+        }
+
+        return list;
+    }
+
+    private static List<string> ExtractAdrIds(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return [];
+        }
+
+        return AdrIdRegex
+            .Matches(text)
+            .Select(m => m.Value.ToUpperInvariant())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    private static int CountKeywordHits(string lowerText, string[] keywords)
+    {
+        var count = 0;
+        foreach (var kw in keywords)
+        {
+            if (lowerText.Contains(kw, StringComparison.Ordinal))
+            {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private static string TruncateSnippet(string text, int maxLen)
+    {
+        var clean = Regex.Replace(text.Trim(), @"\s+", " ");
+        if (clean.Length <= maxLen)
+        {
+            return clean;
+        }
+        return clean[..(maxLen - 1)].TrimEnd() + "…";
+    }
+
+    private static string FormatLocalTime(double epochSec, string format)
+    {
+        var dto = DateTimeOffset.FromUnixTimeMilliseconds((long)(epochSec * 1000.0)).ToLocalTime();
+        return dto.ToString(format, CultureInfo.InvariantCulture);
     }
 
     public (string OutputPath, string Markdown) ExportMeeting(string? meetingId = null)
@@ -1363,3 +2236,16 @@ public sealed record SttConfigDto(
     [property: JsonPropertyName("model")] string Model,
     [property: JsonPropertyName("api_key_set")] bool ApiKeySet,
     [property: JsonPropertyName("local")] LocalModelStatusDto Local);
+
+public sealed record IdentifySpeakersResult(
+    [property: JsonPropertyName("updated_count")] int UpdatedCount,
+    [property: JsonPropertyName("segments")] IReadOnlyList<TranscriptSegment> Segments,
+    [property: JsonPropertyName("note")] string Note);
+
+public sealed record MeetingTranscriptResult(
+    [property: JsonPropertyName("meeting_id")] string MeetingId,
+    [property: JsonPropertyName("title")] string Title,
+    [property: JsonPropertyName("markdown")] string Markdown,
+    [property: JsonPropertyName("speakers")] IReadOnlyList<string> Speakers,
+    [property: JsonPropertyName("important_count")] int ImportantCount,
+    [property: JsonPropertyName("segment_count")] int SegmentCount);

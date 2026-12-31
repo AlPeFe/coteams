@@ -312,20 +312,112 @@ app.MapPost("/api/meetings", async (HttpContext ctx, MeetingEngine eng, Cancella
     return Results.Json(new { meeting }, MeetingEngine.ApiJsonOptions);
 });
 
-app.MapPatch("/api/meetings/{id}", (string id, RenameMeetingRequest req, MeetingEngine eng) =>
+app.MapPatch("/api/meetings/{id}", (string id, PatchMeetingRequest req, MeetingEngine eng) =>
 {
-    if (string.IsNullOrWhiteSpace(req.Title))
+    if (req.Title is null && req.UserNotes is null && req.FinalMinutes is null)
+    {
+        return Results.Json(new { detail = "No hay campos para actualizar" }, MeetingEngine.ApiJsonOptions, statusCode: 400);
+    }
+
+    if (req.Title is not null && string.IsNullOrWhiteSpace(req.Title))
     {
         return Results.Json(new { detail = "Título vacío" }, MeetingEngine.ApiJsonOptions, statusCode: 400);
     }
 
-    var updated = eng.Store.UpdateMeeting(id, title: req.Title.Trim());
+    var updated = eng.UpdateMeetingDetails(
+        id,
+        title: req.Title,
+        userNotes: req.UserNotes,
+        finalMinutes: req.FinalMinutes);
     if (updated is null)
     {
         return Results.Json(new { detail = "Reunión no encontrada" }, MeetingEngine.ApiJsonOptions, statusCode: 404);
     }
 
     return Results.Json(new { meeting = updated }, MeetingEngine.ApiJsonOptions);
+});
+
+app.MapPatch("/api/segments/{id:long}", (long id, PatchSegmentRequest req, MeetingEngine eng) =>
+{
+    if (!req.IsImportant.HasValue && req.Speaker is null && req.Text is null)
+    {
+        return Results.Json(new { detail = "No hay campos para actualizar" }, MeetingEngine.ApiJsonOptions, statusCode: 400);
+    }
+
+    if (req.Speaker is not null && string.IsNullOrWhiteSpace(req.Speaker))
+    {
+        return Results.Json(new { detail = "Hablante vacío" }, MeetingEngine.ApiJsonOptions, statusCode: 400);
+    }
+
+    if (req.Text is not null && string.IsNullOrWhiteSpace(req.Text))
+    {
+        return Results.Json(new { detail = "Texto vacío" }, MeetingEngine.ApiJsonOptions, statusCode: 400);
+    }
+
+    var updated = eng.UpdateSegment(id, isImportant: req.IsImportant, speaker: req.Speaker, text: req.Text);
+    if (updated is null)
+    {
+        return Results.Json(new { detail = "Segmento no encontrado" }, MeetingEngine.ApiJsonOptions, statusCode: 404);
+    }
+
+    return Results.Json(new { segment = updated }, MeetingEngine.ApiJsonOptions);
+});
+
+app.MapPost("/api/meetings/{id}/rename-speaker", (string id, RenameSpeakerRequest req, MeetingEngine eng) =>
+{
+    if (string.IsNullOrWhiteSpace(req.OldSpeaker) || string.IsNullOrWhiteSpace(req.NewSpeaker))
+    {
+        return Results.Json(new { detail = "Debes indicar old_speaker y new_speaker" }, MeetingEngine.ApiJsonOptions, statusCode: 400);
+    }
+
+    var res = eng.RenameSpeaker(id, req.OldSpeaker, req.NewSpeaker);
+    if (res is null)
+    {
+        return Results.Json(new { detail = "Reunión no encontrada" }, MeetingEngine.ApiJsonOptions, statusCode: 404);
+    }
+
+    return Results.Json(new
+    {
+        updated_count = res.Value.UpdatedCount,
+        segments = res.Value.Segments,
+    }, MeetingEngine.ApiJsonOptions);
+});
+
+app.MapPost("/api/meetings/{id}/identify-speakers", async (string id, MeetingEngine eng, CancellationToken ct) =>
+{
+    var res = await eng.IdentifySpeakersAsync(id, ct);
+    if (res is null)
+    {
+        return Results.Json(new { detail = "Reunión no encontrada" }, MeetingEngine.ApiJsonOptions, statusCode: 404);
+    }
+
+    return Results.Json(res, MeetingEngine.ApiJsonOptions);
+});
+
+app.MapGet("/api/meetings/{id}/transcript", (string id, MeetingEngine eng) =>
+{
+    var res = eng.BuildTranscriptPayload(id);
+    if (res is null)
+    {
+        return Results.Json(new { detail = "Reunión no encontrada" }, MeetingEngine.ApiJsonOptions, statusCode: 404);
+    }
+
+    return Results.Json(res, MeetingEngine.ApiJsonOptions);
+});
+
+app.MapPost("/api/meetings/{id}/heatmap", async (string id, MeetingEngine eng, CancellationToken ct) =>
+{
+    var heatmap = await eng.GenerateHeatmapAsync(id, ct);
+    if (heatmap is null)
+    {
+        return Results.Json(new { detail = "Reunión no encontrada" }, MeetingEngine.ApiJsonOptions, statusCode: 404);
+    }
+
+    return Results.Json(new
+    {
+        meeting_id = id,
+        heatmap,
+    }, MeetingEngine.ApiJsonOptions);
 });
 
 app.MapDelete("/api/meetings/{id}", (string id, MeetingEngine eng) =>
@@ -884,8 +976,19 @@ sealed record CreateMeetingRequest(
     [property: JsonPropertyName("language")] string? Language = null,
     [property: JsonPropertyName("adr_dir")] string? AdrDir = null);
 
-sealed record RenameMeetingRequest(
-    [property: JsonPropertyName("title")] string? Title);
+sealed record PatchMeetingRequest(
+    [property: JsonPropertyName("title")] string? Title = null,
+    [property: JsonPropertyName("user_notes")] string? UserNotes = null,
+    [property: JsonPropertyName("final_minutes")] string? FinalMinutes = null);
+
+sealed record PatchSegmentRequest(
+    [property: JsonPropertyName("is_important")] bool? IsImportant = null,
+    [property: JsonPropertyName("speaker")] string? Speaker = null,
+    [property: JsonPropertyName("text")] string? Text = null);
+
+sealed record RenameSpeakerRequest(
+    [property: JsonPropertyName("old_speaker")] string? OldSpeaker = null,
+    [property: JsonPropertyName("new_speaker")] string? NewSpeaker = null);
 
 sealed record StartMeetingRequest(
     [property: JsonPropertyName("title")] string? Title = "",

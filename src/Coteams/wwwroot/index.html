@@ -95,7 +95,8 @@
 
           <nav class="ghost-tabs" role="tablist" aria-label="Secciones de la nota">
             <button type="button" class="ghost-tab active" data-view="live" role="tab" aria-selected="true">En vivo</button>
-            <button type="button" class="ghost-tab" data-view="notes" role="tab" aria-selected="false">Acta final</button>
+            <button type="button" class="ghost-tab" data-view="notes" role="tab" aria-selected="false">Borrador y acta</button>
+            <button type="button" class="ghost-tab" data-view="heatmap" role="tab" aria-selected="false">Mapa de calor</button>
           </nav>
         </div>
 
@@ -187,41 +188,55 @@
             </div>
           </div>
 
-          <!-- View 1: Live Notes (in-place summary) + Focused Copilot Responses -->
-          <section id="view-live" class="sheet-view active" aria-label="Notas en vivo y copiloto">
-            <div class="sheet-empty" id="canvas-empty">
-              <p class="empty-lead" id="copilot-heading">Listo para escuchar Microsoft Teams (Desktop o PWA) sin unir ningún bot.</p>
-              <p class="empty-sub">Pulsa <strong>Escuchar</strong> abajo cuando empiece la llamada. La transcripción aparecerá a la derecha en ~2 s y aquí podrás actualizar las notas o pedir ayuda sobre tus ADRs.</p>
-
-              <div id="setup-prompts" class="setup-prompts hidden">
-                <div id="setup-stt-row" class="setup-row hidden">
-                  <div class="setup-row-copy">
-                    <strong>Transcripción local</strong>
-                    <span id="setup-stt-desc">¿Descargar el modelo de voz por defecto (Cohere Transcribe 2 Nano Q5_K · ~339 MB)?</span>
-                  </div>
-                  <div class="setup-row-actions">
-                    <button type="button" id="btn-prompt-download-stt" class="mac-save-btn">Descargar modelo</button>
-                    <button type="button" id="btn-prompt-external-stt" class="mac-text-btn bordered">Usar API</button>
-                  </div>
+          <!-- View 1: Live Notebook (Mis notas + Resumen de la reunión + Copiloto contextual) -->
+          <section id="view-live" class="sheet-view active" aria-label="Notas en vivo y copiloto contextual">
+            <div id="setup-prompts" class="setup-prompts hidden">
+              <div id="setup-stt-row" class="setup-row hidden">
+                <div class="setup-row-copy">
+                  <strong>Transcripción local</strong>
+                  <span id="setup-stt-desc">¿Descargar el modelo de voz por defecto (Cohere Transcribe 2 Nano Q5_K · ~339 MB)?</span>
                 </div>
-                <div id="inline-download-wrap" class="download-progress hidden">
-                  <div class="progress-meta">
-                    <span id="inline-download-msg">Preparando descarga...</span>
-                    <span id="inline-download-pct" class="tabular">0%</span>
-                  </div>
-                  <div class="progress-track"><div id="inline-download-fill" class="progress-fill"></div></div>
-                </div>
-
-                <div id="setup-llm-row" class="setup-row hidden">
-                  <div class="setup-row-copy">
-                    <strong>Proveedor de IA</strong>
-                    <span>Configura tu API key (OpenCode, Mistral, OpenAI, DeepSeek u Ollama) para resumir y rebatir.</span>
-                  </div>
-                  <div class="setup-row-actions">
-                    <button type="button" id="btn-prompt-config-llm" class="mac-text-btn bordered">Configurar IA</button>
-                  </div>
+                <div class="setup-row-actions">
+                  <button type="button" id="btn-prompt-download-stt" class="mac-save-btn">Descargar modelo</button>
+                  <button type="button" id="btn-prompt-external-stt" class="mac-text-btn bordered">Usar API</button>
                 </div>
               </div>
+              <div id="inline-download-wrap" class="download-progress hidden">
+                <div class="progress-meta">
+                  <span id="inline-download-msg">Preparando descarga...</span>
+                  <span id="inline-download-pct" class="tabular">0%</span>
+                </div>
+                <div class="progress-track"><div id="inline-download-fill" class="progress-fill"></div></div>
+              </div>
+
+              <div id="setup-llm-row" class="setup-row hidden">
+                <div class="setup-row-copy">
+                  <strong>Proveedor de IA</strong>
+                  <span>Configura tu API key (OpenCode, Mistral, OpenAI, DeepSeek u Ollama) para resumir y añadir contexto.</span>
+                </div>
+                <div class="setup-row-actions">
+                  <button type="button" id="btn-prompt-config-llm" class="mac-text-btn bordered">Configurar IA</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Always-open Granola-style Manual Live Notebook -->
+            <div id="user-notes-section" class="doc-block notes-block">
+              <div class="doc-block-head">
+                <h2>Mis notas</h2>
+                <span id="user-notes-status" class="save-status" aria-live="polite"></span>
+              </div>
+              <label class="sr-only" for="user-notes-editor">Mis notas de la reunión</label>
+              <textarea
+                id="user-notes-editor"
+                class="notes-notebook"
+                rows="3"
+                placeholder="Escribe tus apuntes mientras transcurre la llamada... Selecciona cualquier palabra o frase para pedir contexto IA."
+              ></textarea>
+            </div>
+
+            <div class="sheet-hint" id="canvas-empty">
+              <p class="hint-copy" id="copilot-heading">Listo para escuchar Microsoft Teams (Desktop o PWA) con contexto de ADRs.</p>
             </div>
 
             <!-- In-place Live Meeting Summary (updates in place, never piles up) -->
@@ -238,28 +253,88 @@
               </div>
             </div>
 
-            <!-- Focused Copilot Responses (rebuttals, chat drafts, custom questions only) -->
+            <!-- Focused Contextual Copilot Responses (explain_context, draft_message, custom) -->
             <div id="copilot-section" class="copilot-section hidden">
               <div class="doc-block-head">
-                <h2>Copiloto</h2>
+                <h2>Copiloto contextual</h2>
               </div>
               <div id="active-response-slot"></div>
               <div id="insights-feed" class="entries-flow"></div>
             </div>
           </section>
 
-          <!-- View 2: Clean Final Minutes Document (dedicated, never mixed with chat) -->
-          <section id="view-notes" class="sheet-view" aria-label="Acta final">
+          <!-- View 2: Editable Draft & Final Minutes + Full Transcript Viewer -->
+          <section id="view-notes" class="sheet-view" aria-label="Borrador y acta">
             <div class="doc-block">
-              <div class="doc-block-head">
-                <h2>Acta final</h2>
+              <div class="doc-block-head doc-block-head-wrap">
+                <div class="doc-block-title-group">
+                  <h2>Borrador y acta</h2>
+                  <span id="minutes-save-status" class="save-status" aria-live="polite"></span>
+                </div>
                 <div class="doc-block-actions">
+                  <button type="button" id="btn-full-transcript" class="link-action muted-action">Transcripción completa</button>
+                  <button type="button" id="btn-toggle-minutes-edit" class="link-action muted-action">Editar</button>
                   <button type="button" id="btn-copy-minutes" class="link-action muted-action hidden">Copiar</button>
-                  <button type="button" id="btn-generate-minutes" class="link-action" data-action="final_minutes">Generar acta</button>
+                  <button type="button" id="btn-generate-minutes" class="link-action" data-action="final_minutes">Generar borrador</button>
                 </div>
               </div>
+
               <div id="final-minutes-body" class="md-prose muted-copy">
-                Pulsa «Generar acta» (F5) al terminar para obtener un documento ordenado con decisiones, responsables e impacto en ADRs.
+                Pulsa «Generar borrador» (F5) al terminar para obtener un documento ordenado con decisiones, responsables e impacto en ADRs, o pulsa «Editar» para escribirlo tú mismo.
+              </div>
+
+              <div id="final-minutes-edit-wrap" class="minutes-edit-wrap hidden">
+                <label class="sr-only" for="final-minutes-editor">Editor Markdown de borrador y acta</label>
+                <textarea
+                  id="final-minutes-editor"
+                  class="minutes-editor"
+                  rows="16"
+                  placeholder="Escribe o edita el borrador del acta en Markdown..."
+                ></textarea>
+              </div>
+            </div>
+          </section>
+
+          <!-- View 3: Visual Importance Heatmap -->
+          <section id="view-heatmap" class="sheet-view" aria-label="Mapa de calor de la reunión">
+            <div class="doc-block">
+              <div class="doc-block-head doc-block-head-wrap">
+                <h2>Mapa de calor</h2>
+                <div class="doc-block-actions">
+                  <button type="button" id="btn-generate-heatmap" class="link-action">Generar mapa de calor</button>
+                </div>
+              </div>
+
+              <div id="heatmap-empty" class="heatmap-empty">
+                <p class="empty-lead">Visualiza dónde se concentraron las decisiones, riesgos, acciones y ADRs.</p>
+                <p class="empty-sub">Pulsa <strong>Generar mapa de calor</strong> para analizar la intensidad de cada tema y los momentos clave de la conversación.</p>
+              </div>
+
+              <div id="heatmap-content" class="heatmap-content hidden">
+                <div class="heatmap-overview">
+                  <p id="heatmap-summary" class="heatmap-summary"></p>
+                  <div class="heatmap-legend" aria-label="Escala de intensidad">
+                    <span class="legend-item"><span class="legend-dot is-low" aria-hidden="true"></span>Contexto</span>
+                    <span class="legend-item"><span class="legend-dot is-mid" aria-hidden="true"></span>Relevante</span>
+                    <span class="legend-item"><span class="legend-dot is-high" aria-hidden="true"></span>Crítico</span>
+                  </div>
+                </div>
+
+                <div id="heatmap-timeline-section" class="heatmap-subblock hidden">
+                  <div class="subblock-head">
+                    <h3>Línea temporal de intensidad</h3>
+                    <span id="heatmap-updated-at" class="subblock-meta tabular"></span>
+                  </div>
+                  <div id="heatmap-timeline" class="thermal-timeline" role="list" aria-label="Intensidad por tramo horario"></div>
+                </div>
+
+                <div class="heatmap-subblock">
+                  <div class="subblock-head">
+                    <h3>Puntos clave por intensidad</h3>
+                    <span id="heatmap-topics-count" class="subblock-meta tabular"></span>
+                  </div>
+                  <div id="heatmap-topics" class="heat-topics-list"></div>
+                </div>
               </div>
             </div>
           </section>
@@ -269,9 +344,9 @@
       <!-- Granola-inspired Single Floating Bottom Pill + 3 Clear Quick Actions -->
       <div class="floating-bar-wrap">
         <div class="quick-strip" role="toolbar" aria-label="Acciones rápidas">
-          <button type="button" class="quick-link participant-only" data-action="rebut" title="Contrastar con tus ADRs (F1)">Rebatir / ADRs</button>
-          <button type="button" class="quick-link" data-action="draft_message" title="Redactar respuesta corta para el chat de Teams (F2)">Borrador chat</button>
+          <button type="button" id="btn-quick-context" class="quick-link" data-quick-context="true" title="Añadir contexto IA sobre la selección o el punto actual (F1)">Contexto IA</button>
           <button type="button" class="quick-link" data-action="rolling_summary" title="Actualizar el resumen en su sitio (F3)">Actualizar notas</button>
+          <button type="button" class="quick-link" data-action="draft_message" title="Redactar respuesta corta para el chat de Teams (F2)">Borrador chat</button>
         </div>
 
         <div class="mac-pill-dock">
@@ -291,7 +366,7 @@
               id="custom-ask-input"
               class="pill-input"
               type="text"
-              placeholder="Pregunta sobre la reunión o tus ADRs..."
+              placeholder="Pregunta sobre la reunión, tus notas o ADRs..."
               autocomplete="off"
             />
             <button type="submit" class="pill-send" aria-label="Enviar pregunta">
@@ -304,7 +379,7 @@
       </div>
     </main>
 
-    <!-- Slide-In macOS Transcript Inspector (hidden by default so sheet breathes like Granola) -->
+    <!-- Slide-In macOS Transcript Inspector -->
     <aside class="mac-inspector" id="transcript-rail" aria-label="Transcripción en vivo">
       <div class="inspector-head">
         <span class="inspector-title">Transcripción</span>
@@ -316,6 +391,26 @@
           </button>
         </div>
       </div>
+
+      <div class="inspector-subbar">
+        <button type="button" id="btn-filter-important" class="subbar-btn" aria-pressed="false" title="Mostrar solo intervenciones destacadas">
+          <svg class="icon icon-star" viewBox="0 0 24 24" aria-hidden="true">
+            <polygon points="12 2.5 15.09 8.76 22 9.77 17 14.64 18.18 21.52 12 18.27 5.82 21.52 7 14.64 2 9.77 8.91 8.76 12 2.5" />
+          </svg>
+          <span id="filter-important-label">Solo importantes</span>
+        </button>
+
+        <button type="button" id="btn-identify-speakers" class="subbar-btn" title="Inferir nombres reales de hablantes con IA">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+            <circle cx="9" cy="7" r="4" />
+            <path d="M19 8v6M22 11h-6" />
+          </svg>
+          <span id="identify-speakers-label">Identificar hablantes</span>
+        </button>
+      </div>
+
+      <div id="inspector-status-bar" class="inspector-status-bar hidden" role="status"></div>
 
       <div id="transcript-list" class="dialogue-list" aria-live="polite">
         <p class="inspector-empty">El audio de Teams aparecerá aquí separando Otros y Yo.</p>
@@ -336,6 +431,16 @@
     </aside>
   </div>
 
+  <!-- Floating Selection Contextual AI Popover -->
+  <div id="selection-popover" class="selection-popover hidden" role="toolbar" aria-label="Acción contextual sobre selección">
+    <button type="button" id="btn-selection-context" class="selection-popover-btn">
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M12 5v14M5 12h14" />
+      </svg>
+      <span>Añadir contexto IA</span>
+    </button>
+  </div>
+
   <!-- ADR Quick-Look Sheet -->
   <dialog id="adr-dialog" class="mac-sheet-modal" aria-labelledby="adr-modal-title">
     <div class="modal-head">
@@ -350,6 +455,26 @@
     <div class="modal-body">
       <p id="adr-modal-meta" class="modal-sub"></p>
       <article id="adr-modal-content" class="md-prose"></article>
+    </div>
+  </dialog>
+
+  <!-- Full Speaker-Attributed Transcript Sheet -->
+  <dialog id="transcript-dialog" class="mac-sheet-modal transcript-modal" aria-labelledby="transcript-modal-title">
+    <div class="modal-head">
+      <div class="modal-head-title">
+        <h2 id="transcript-modal-title">Transcripción completa</h2>
+      </div>
+      <div class="modal-head-actions">
+        <button type="button" id="btn-copy-full-transcript" class="mac-text-btn bordered">Copiar</button>
+        <button type="button" id="btn-download-full-transcript" class="mac-text-btn bordered">Descargar .md</button>
+        <button type="button" id="btn-close-transcript-modal" class="mac-icon-btn" aria-label="Cerrar">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg>
+        </button>
+      </div>
+    </div>
+    <div class="modal-body">
+      <p id="transcript-modal-meta" class="modal-sub"></p>
+      <article id="transcript-modal-content" class="md-prose"></article>
     </div>
   </dialog>
 

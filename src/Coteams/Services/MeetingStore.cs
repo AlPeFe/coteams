@@ -57,7 +57,9 @@ public sealed class MeetingStore : IDisposable
                     created_at REAL NOT NULL,
                     ended_at REAL,
                     rolling_summary TEXT NOT NULL DEFAULT '',
-                    final_minutes TEXT NOT NULL DEFAULT ''
+                    final_minutes TEXT NOT NULL DEFAULT '',
+                    user_notes TEXT NOT NULL DEFAULT '',
+                    heatmap_json TEXT NOT NULL DEFAULT ''
                 );
 
                 CREATE TABLE IF NOT EXISTS segments (
@@ -68,7 +70,8 @@ public sealed class MeetingStore : IDisposable
                     speaker TEXT NOT NULL,
                     text TEXT NOT NULL,
                     duration_sec REAL NOT NULL DEFAULT 0.0,
-                    language TEXT NOT NULL DEFAULT ''
+                    language TEXT NOT NULL DEFAULT '',
+                    is_important INTEGER NOT NULL DEFAULT 0
                 );
 
                 CREATE INDEX IF NOT EXISTS idx_segments_meeting_ts
@@ -88,6 +91,25 @@ public sealed class MeetingStore : IDisposable
                     ON insights(meeting_id, created_at);
                 """;
             cmd.ExecuteNonQuery();
+
+            // Safe idempotent migrations for pre-existing databases.
+            TryAlterColumn("ALTER TABLE meetings ADD COLUMN user_notes TEXT NOT NULL DEFAULT '';");
+            TryAlterColumn("ALTER TABLE meetings ADD COLUMN heatmap_json TEXT NOT NULL DEFAULT '';");
+            TryAlterColumn("ALTER TABLE segments ADD COLUMN is_important INTEGER NOT NULL DEFAULT 0;");
+        }
+    }
+
+    private void TryAlterColumn(string sql)
+    {
+        try
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = sql;
+            cmd.ExecuteNonQuery();
+        }
+        catch (SqliteException ex) when (ex.Message.Contains("duplicate column name", StringComparison.OrdinalIgnoreCase))
+        {
+            // Column already exists on migrated database.
         }
     }
 
@@ -131,7 +153,7 @@ public sealed class MeetingStore : IDisposable
         lock (_lock)
         {
             using var cmd = _conn.CreateCommand();
-            cmd.CommandText = "SELECT id, title, role, language, adr_dir, status, created_at, ended_at, rolling_summary, final_minutes FROM meetings WHERE id = $id;";
+            cmd.CommandText = "SELECT id, title, role, language, adr_dir, status, created_at, ended_at, rolling_summary, final_minutes, user_notes, heatmap_json FROM meetings WHERE id = $id;";
             cmd.Parameters.AddWithValue("$id", meetingId);
             using var reader = cmd.ExecuteReader();
             return reader.Read() ? ReadMeeting(reader) : null;
@@ -144,7 +166,7 @@ public sealed class MeetingStore : IDisposable
         {
             using var cmd = _conn.CreateCommand();
             cmd.CommandText = """
-                SELECT id, title, role, language, adr_dir, status, created_at, ended_at, rolling_summary, final_minutes
+                SELECT id, title, role, language, adr_dir, status, created_at, ended_at, rolling_summary, final_minutes, user_notes, heatmap_json
                 FROM meetings
                 ORDER BY created_at DESC
                 LIMIT $limit;
@@ -181,7 +203,9 @@ public sealed class MeetingStore : IDisposable
         string? status = null,
         double? endedAt = null,
         string? rollingSummary = null,
-        string? finalMinutes = null)
+        string? finalMinutes = null,
+        string? userNotes = null,
+        string? heatmapJson = null)
     {
         var clauses = new List<string>();
         lock (_lock)
@@ -228,6 +252,16 @@ public sealed class MeetingStore : IDisposable
                 clauses.Add("final_minutes = $finalMinutes");
                 cmd.Parameters.AddWithValue("$finalMinutes", finalMinutes);
             }
+            if (userNotes is not null)
+            {
+                clauses.Add("user_notes = $userNotes");
+                cmd.Parameters.AddWithValue("$userNotes", userNotes);
+            }
+            if (heatmapJson is not null)
+            {
+                clauses.Add("heatmap_json = $heatmapJson");
+                cmd.Parameters.AddWithValue("$heatmapJson", heatmapJson);
+            }
 
             if (clauses.Count > 0)
             {
@@ -247,7 +281,8 @@ public sealed class MeetingStore : IDisposable
         string channel = "remote",
         double durationSec = 0.0,
         string language = "",
-        double? timestamp = null)
+        double? timestamp = null,
+        bool isImportant = false)
     {
         var ts = timestamp ?? UtcNowUnixSeconds();
         long segId;
@@ -256,8 +291,8 @@ public sealed class MeetingStore : IDisposable
         {
             using var cmd = _conn.CreateCommand();
             cmd.CommandText = """
-                INSERT INTO segments (meeting_id, timestamp, channel, speaker, text, duration_sec, language)
-                VALUES ($meetingId, $ts, $channel, $speaker, $text, $durationSec, $language);
+                INSERT INTO segments (meeting_id, timestamp, channel, speaker, text, duration_sec, language, is_important)
+                VALUES ($meetingId, $ts, $channel, $speaker, $text, $durationSec, $language, $isImportant);
                 SELECT last_insert_rowid();
                 """;
             cmd.Parameters.AddWithValue("$meetingId", meetingId);
@@ -267,6 +302,7 @@ public sealed class MeetingStore : IDisposable
             cmd.Parameters.AddWithValue("$text", text);
             cmd.Parameters.AddWithValue("$durationSec", durationSec);
             cmd.Parameters.AddWithValue("$language", language);
+            cmd.Parameters.AddWithValue("$isImportant", isImportant ? 1 : 0);
             segId = Convert.ToInt64(cmd.ExecuteScalar(), CultureInfo.InvariantCulture);
         }
 
@@ -278,7 +314,85 @@ public sealed class MeetingStore : IDisposable
             Speaker: speaker,
             Text: text,
             DurationSec: durationSec,
-            Language: language);
+            Language: language,
+            IsImportant: isImportant);
+    }
+
+    public TranscriptSegment? GetSegment(long segmentId)
+    {
+        lock (_lock)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = """
+                SELECT id, meeting_id, timestamp, channel, speaker, text, duration_sec, language, is_important
+                FROM segments
+                WHERE id = $id;
+                """;
+            cmd.Parameters.AddWithValue("$id", segmentId);
+            using var reader = cmd.ExecuteReader();
+            return reader.Read() ? ReadSegment(reader) : null;
+        }
+    }
+
+    public TranscriptSegment? UpdateSegment(
+        long segmentId,
+        bool? isImportant = null,
+        string? speaker = null,
+        string? text = null)
+    {
+        var clauses = new List<string>();
+        lock (_lock)
+        {
+            using var cmd = _conn.CreateCommand();
+            if (isImportant.HasValue)
+            {
+                clauses.Add("is_important = $isImportant");
+                cmd.Parameters.AddWithValue("$isImportant", isImportant.Value ? 1 : 0);
+            }
+            if (speaker is not null)
+            {
+                clauses.Add("speaker = $speaker");
+                cmd.Parameters.AddWithValue("$speaker", speaker.Trim());
+            }
+            if (text is not null)
+            {
+                clauses.Add("text = $text");
+                cmd.Parameters.AddWithValue("$text", text.Trim());
+            }
+
+            if (clauses.Count > 0)
+            {
+                cmd.CommandText = $"UPDATE segments SET {string.Join(", ", clauses)} WHERE id = $id;";
+                cmd.Parameters.AddWithValue("$id", segmentId);
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        return GetSegment(segmentId);
+    }
+
+    public int RenameSpeaker(string meetingId, string oldSpeaker, string newSpeaker)
+    {
+        var oldTrim = oldSpeaker.Trim();
+        var newTrim = newSpeaker.Trim();
+        if (string.IsNullOrEmpty(oldTrim) || string.IsNullOrEmpty(newTrim))
+        {
+            return 0;
+        }
+
+        lock (_lock)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = """
+                UPDATE segments
+                SET speaker = $newSpeaker
+                WHERE meeting_id = $meetingId AND speaker = $oldSpeaker;
+                """;
+            cmd.Parameters.AddWithValue("$newSpeaker", newTrim);
+            cmd.Parameters.AddWithValue("$meetingId", meetingId);
+            cmd.Parameters.AddWithValue("$oldSpeaker", oldTrim);
+            return cmd.ExecuteNonQuery();
+        }
     }
 
     public List<TranscriptSegment> ListSegments(string meetingId, int limit = 2000)
@@ -287,7 +401,7 @@ public sealed class MeetingStore : IDisposable
         {
             using var cmd = _conn.CreateCommand();
             cmd.CommandText = """
-                SELECT id, meeting_id, timestamp, channel, speaker, text, duration_sec, language
+                SELECT id, meeting_id, timestamp, channel, speaker, text, duration_sec, language, is_important
                 FROM segments
                 WHERE meeting_id = $meetingId
                 ORDER BY timestamp ASC, id ASC
@@ -299,15 +413,7 @@ public sealed class MeetingStore : IDisposable
             var list = new List<TranscriptSegment>();
             while (reader.Read())
             {
-                list.Add(new TranscriptSegment(
-                    Id: reader.GetInt64(0),
-                    MeetingId: reader.GetString(1),
-                    Timestamp: reader.GetDouble(2),
-                    Channel: reader.GetString(3),
-                    Speaker: reader.GetString(4),
-                    Text: reader.GetString(5),
-                    DurationSec: reader.GetDouble(6),
-                    Language: reader.GetString(7)));
+                list.Add(ReadSegment(reader));
             }
 
             return list;
@@ -447,10 +553,18 @@ public sealed class MeetingStore : IDisposable
             lines.Add("");
         }
 
+        if (!string.IsNullOrWhiteSpace(meeting.UserNotes))
+        {
+            lines.Add("## Mis notas");
+            lines.Add("");
+            lines.Add(meeting.UserNotes.Trim());
+            lines.Add("");
+        }
+
         var participantNotes = insights
             .AsEnumerable()
             .Reverse()
-            .Where(i => i.Kind is "rebut" or "opinion" or "adr_check" or "adr_alert")
+            .Where(i => i.Kind is "rebut" or "opinion" or "adr_check" or "adr_alert" or "explain_context")
             .ToList();
 
         if (participantNotes.Count > 0)
@@ -482,7 +596,8 @@ public sealed class MeetingStore : IDisposable
             foreach (var seg in segments)
             {
                 var tsStr = FormatLocalDateTime(seg.Timestamp, "HH:mm:ss");
-                lines.Add($"- `[{tsStr}]` **{seg.Speaker}:** {seg.Text}");
+                var star = seg.IsImportant ? "[★] " : "";
+                lines.Add($"- `[{tsStr}]` {star}**{seg.Speaker}:** {seg.Text}");
             }
         }
         lines.Add("");
@@ -517,7 +632,21 @@ public sealed class MeetingStore : IDisposable
             CreatedAt: reader.GetDouble(6),
             EndedAt: reader.IsDBNull(7) ? null : reader.GetDouble(7),
             RollingSummary: reader.GetString(8),
-            FinalMinutes: reader.GetString(9));
+            FinalMinutes: reader.GetString(9),
+            UserNotes: reader.IsDBNull(10) ? "" : reader.GetString(10),
+            HeatmapJson: reader.IsDBNull(11) ? "" : reader.GetString(11));
+
+    private static TranscriptSegment ReadSegment(SqliteDataReader reader) =>
+        new(
+            Id: reader.GetInt64(0),
+            MeetingId: reader.GetString(1),
+            Timestamp: reader.GetDouble(2),
+            Channel: reader.GetString(3),
+            Speaker: reader.GetString(4),
+            Text: reader.GetString(5),
+            DurationSec: reader.GetDouble(6),
+            Language: reader.GetString(7),
+            IsImportant: !reader.IsDBNull(8) && reader.GetInt32(8) != 0);
 
     private static double UtcNowUnixSeconds() =>
         DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0;

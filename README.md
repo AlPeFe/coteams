@@ -23,6 +23,9 @@ Most meeting assistants join the call as a visible bot or stream system audio to
 - **Bot-free per-process capture (Desktop & PWA).** On Windows 10/11, native WASAPI Process Loopback (`ActivateAudioInterfaceAsync` with `PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE`) captures audio from either native `ms-teams.exe` or a Microsoft Teams Browser PWA window (Edge, Chrome, Brave, Firefox) into a `Remote` (`Otros`) channel. On Linux—where Microsoft Teams runs as a browser PWA—PipeWire (`pw-record`) or PulseAudio (`parec`) isolates the specific Teams PWA `sink-input` stream so other browser tabs do not bleed in. Your microphone records in parallel on a `Local` (`Yo`) channel for clean two-channel diarization.
 - **Configurable speech-to-text (local default or external API).** Out of the box, audio chunks of 4 to 12 seconds are segmented with Silero VAD v5 ONNX (`Microsoft.ML.OnnxRuntime`, with an RMS fallback) and transcribed locally by [CrispASR](https://github.com/CrispStrobe/CrispASR) running `Cohere Transcribe 2 Nano Q5_K` (~339 MB, best accuracy on dev jargon, meetings, calls, and Spanish). From Settings you can also download and switch to **NVIDIA Parakeet TDT 0.6B v3** (4× faster on CPU, 25 European languages) or an external OpenAI-compatible STT API (OpenAI Whisper, Mistral Voxtral, Groq, or custom).
 - **In-app LLM provider setup & dual switchable roles.** Configure OpenCode, Mistral, OpenAI, DeepSeek, Ollama, or any OpenAI-compatible endpoint directly in Settings (persisted to `.env`). Switch between `Transcriber` and `Participant` mid-meeting. `Transcriber` produces rolling summaries every 3 minutes, drafts short replies for Teams chat, and exports Markdown minutes. `Participant` loads your local Architecture Decision Records (`*.md`) and cites `ADR-XXXX` IDs to rebut weak claims, give technical opinions, flag architectural drift, and propose new ADRs.
+- **Live notebook & contextual AI.** Take manual notes (`Mis notas`, auto-saved) directly alongside the live rolling summary and transcript. Highlight any word, phrase, or transcript segment to trigger **Contexto IA** (`F1`) for instant explanation grounded in the conversation, your notes, and local ADRs.
+- **Starred transcript, speaker renaming & speaker ID.** Star key transcript moments (`★`), filter to starred quotes, rename any speaker inline (single line or all occurrences), or run **Identificar hablantes** to infer speaker names from conversational cues.
+- **Editable minutes, full transcript & importance heatmap.** Switch to **Borrador y acta** to edit Markdown minutes directly or export the full speaker-attributed transcript. Open **Mapa de calor** to inspect a visual intensity timeline and ranked topics (decisions, risks, actions, and ADR references).
 - **Back-to-back & parallel sessions.** Going straight from one Teams call to the next? Click **Siguiente sesión** to close the current meeting (automatically generating its final minutes in the background in parallel) and immediately route live audio into the next session without dropping capture. Inspect earlier meetings, run AI follow-ups, or open a second window (`/?meeting=<id>`) side by side while the active meeting keeps recording undisturbed.
 
 ## Interface preview
@@ -32,7 +35,7 @@ Most meeting assistants join the call as a visible bot or stream system audio to
 | ![Coteams light desktop UI](docs/screenshots/desktop-light.png) | ![Coteams dark desktop UI](docs/screenshots/desktop-dark.png) |
 
 <p align="center">
-  <img src="docs/screenshots/desktop-inspector.png" alt="Coteams transcript inspector and live ADR rebuttal" width="840" />
+  <img src="docs/screenshots/desktop-heatmap.png" alt="Coteams importance heatmap with intensity timeline and ranked key topics" width="840" />
 </p>
 
 ## Architecture
@@ -115,11 +118,10 @@ Once the meeting starts in Microsoft Teams, select `Transcriber` or `Participant
 
 | Key | Action | Output |
 | :--- | :--- | :--- |
-| `F1` | Rebut | Three counter-points citing relevant `ADR-XXXX` records plus one direct question. |
-| `F2` | Technical opinion | Short technical position grounded in existing ADRs and trade-offs. |
-| `F3` | Draft chat reply | Concise message ready to paste into the Teams meeting chat. |
-| `F4` | Rolling summary | Refreshes the running meeting summary on demand. |
-| `F5` | Final minutes | Full Markdown minutes, including ADR impact and proposed new ADRs in `Participant` mode. |
+| `F1` | Contextual AI (`Contexto IA`) | Explains a highlighted phrase, note, or transcript segment grounded in the call, your notes, and relevant `ADR-XXXX` records. |
+| `F2` | Draft chat reply | Concise message ready to paste into the Teams meeting chat. |
+| `F3` | Rolling summary | Refreshes the in-place meeting summary on demand. |
+| `F5` | Editable draft & minutes | Full Markdown minutes in **Borrador y acta**, including ADR impact and proposed new ADRs in `Participant` mode. |
 
 Export any session from the toolbar to download Markdown minutes with the full transcript (also written to `./exports/`).
 
