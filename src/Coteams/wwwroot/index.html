@@ -342,154 +342,217 @@
     </div>
   </dialog>
 
-  <!-- macOS Preferences Sheet -->
-  <dialog id="settings-dialog" class="mac-sheet-modal" aria-labelledby="settings-title">
-    <div class="modal-head">
-      <h2 id="settings-title">Ajustes</h2>
-      <button type="button" id="btn-close-settings" class="mac-icon-btn" aria-label="Cerrar">
-        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg>
-      </button>
-    </div>
-
-    <div class="modal-body">
-      <section class="pref-group">
-        <h3>Audio de Microsoft Teams (Desktop y PWA)</h3>
-        <div class="pref-grid">
-          <label class="pref-field">
-            <span>Modo de captura</span>
-            <select id="cfg-remote-mode" class="pref-input">
-              <option value="process">Filtrado por proceso (Teams Desktop o PWA)</option>
-              <option value="device">Dispositivo / monitor</option>
-              <option value="mock">Simulador</option>
-            </select>
-          </label>
-          <label class="pref-field">
-            <span>Proceso objetivo</span>
-            <div class="pref-inline">
-              <select id="cfg-process-select" class="pref-input"></select>
-              <button type="button" id="btn-refresh-audio" class="mac-text-btn bordered">Detectar</button>
-            </div>
-          </label>
-          <label class="pref-field">
-            <span>Dispositivo remoto (respaldo)</span>
-            <select id="cfg-remote-device" class="pref-input"></select>
-          </label>
-          <label class="pref-field">
-            <span>Tu micrófono (canal Yo)</span>
-            <select id="cfg-mic-device" class="pref-input"></select>
-          </label>
+  <!-- macOS Preferences Sheet (Two-pane sidebar + spacious category panels) -->
+  <dialog id="settings-dialog" class="mac-sheet-modal settings-modal" aria-labelledby="settings-title">
+    <div class="settings-shell">
+      <aside class="settings-nav" aria-label="Categorías de ajustes">
+        <div class="settings-nav-head">
+          <h2 id="settings-title">Ajustes</h2>
         </div>
-        <label class="pref-check">
-          <input id="cfg-enable-mic" type="checkbox" checked />
-          <span>Capturar también mi micrófono</span>
-        </label>
-      </section>
-
-      <section class="pref-group" id="pref-stt-section">
-        <h3>Transcripción de voz (STT)</h3>
-        <div class="pref-grid">
-          <label class="pref-field">
-            <span>Proveedor de transcripción</span>
-            <select id="cfg-stt-preset" class="pref-input">
-              <option value="local">Local · CrispASR (Cohere Nano / Parakeet v3)</option>
-              <option value="openai">OpenAI · Whisper / gpt-4o-mini-transcribe</option>
-              <option value="mistral">Mistral · Voxtral</option>
-              <option value="groq">Groq · Whisper Large v3 Turbo</option>
-              <option value="custom">API OpenAI-compatible personalizada</option>
-            </select>
-          </label>
-          <label class="pref-field" id="stt-quant-field">
-            <span>Modelo local (CrispASR)</span>
-            <select id="cfg-stt-quant" class="pref-input">
-              <option value="cohere-q5_k">Cohere Nano Q5_K · Recomendado (~339 MB)</option>
-              <option value="cohere-q8_0">Cohere Nano Q8_0 · Máxima precisión (~504 MB)</option>
-              <option value="cohere-q4_k">Cohere Nano Q4_K · Mínimo (~283 MB)</option>
-              <option value="parakeet-v3-q8_0">Parakeet v3 Q8_0 · 4× más rápido · 25 idiomas UE (~674 MB)</option>
-              <option value="parakeet-v3-q5_0">Parakeet v3 Q5_0 · Rápido y ligero · 25 idiomas UE (~470 MB)</option>
-            </select>
-          </label>
+        <div class="settings-nav-list" role="tablist" aria-orientation="vertical">
+          <button type="button" class="settings-tab active" data-settings-tab="audio" role="tab" aria-selected="true">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 3a3.5 3.5 0 0 0-3.5 3.5v5a3.5 3.5 0 0 0 7 0v-5A3.5 3.5 0 0 0 12 3Z" />
+              <path d="M18.5 11a6.5 6.5 0 0 1-13 0" />
+              <path d="M12 17.5V21" />
+            </svg>
+            <span>Audio y Teams</span>
+          </button>
+          <button type="button" class="settings-tab" data-settings-tab="stt" role="tab" aria-selected="false">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4 12h2m3-5v10m4-13v16m4-11v6m3-3h1" />
+            </svg>
+            <span>Transcripción</span>
+          </button>
+          <button type="button" class="settings-tab" data-settings-tab="llm" role="tab" aria-selected="false">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="4" y="4" width="16" height="16" rx="3" />
+              <path d="M9 9h6v6H9z" />
+            </svg>
+            <span>Proveedor IA</span>
+          </button>
+          <button type="button" class="settings-tab" data-settings-tab="adrs" role="tab" aria-selected="false">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+              <path d="M14 2v6h6M8 13h8M8 17h5" />
+            </svg>
+            <span>ADRs</span>
+          </button>
         </div>
+      </aside>
 
-        <div id="stt-local-panel" class="pref-subpanel">
-          <div class="pref-foot">
-            <span id="stt-local-status" class="modal-sub">Comprobando modelo local...</span>
-            <button type="button" id="btn-install-local-stt" class="mac-text-btn bordered">Descargar modelo</button>
+      <div class="settings-main">
+        <div class="settings-main-head">
+          <div>
+            <h3 id="settings-panel-title">Audio de Microsoft Teams</h3>
+            <p id="settings-panel-desc" class="modal-sub">Captura por proceso para Teams Desktop y Teams PWA, más tu micrófono local.</p>
           </div>
-          <div id="stt-download-wrap" class="download-progress hidden">
-            <div class="progress-meta">
-              <span id="stt-download-msg">Preparando descarga...</span>
-              <span id="stt-download-pct" class="tabular">0%</span>
+          <button type="button" id="btn-close-settings" class="mac-icon-btn" aria-label="Cerrar ajustes">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg>
+          </button>
+        </div>
+
+        <div class="settings-content">
+          <!-- Panel 1: Audio -->
+          <section class="settings-panel active" data-settings-panel="audio" role="tabpanel">
+            <div class="pref-stack">
+              <label class="pref-field">
+                <span>Modo de captura</span>
+                <select id="cfg-remote-mode" class="pref-input">
+                  <option value="process">Filtrado por proceso (Teams Desktop o PWA)</option>
+                  <option value="device">Dispositivo / monitor de salida</option>
+                  <option value="mock">Simulador de pruebas</option>
+                </select>
+              </label>
+
+              <label class="pref-field">
+                <span>Proceso objetivo</span>
+                <div class="pref-inline">
+                  <select id="cfg-process-select" class="pref-input"></select>
+                  <button type="button" id="btn-refresh-audio" class="mac-text-btn bordered">Detectar</button>
+                </div>
+              </label>
+
+              <div class="pref-grid">
+                <label class="pref-field">
+                  <span>Dispositivo remoto (respaldo)</span>
+                  <select id="cfg-remote-device" class="pref-input"></select>
+                </label>
+                <label class="pref-field">
+                  <span>Tu micrófono (canal Yo)</span>
+                  <select id="cfg-mic-device" class="pref-input"></select>
+                </label>
+              </div>
+
+              <label class="pref-check">
+                <input id="cfg-enable-mic" type="checkbox" checked />
+                <span>Capturar también mi micrófono para separar canal «Yo» y «Otros»</span>
+              </label>
             </div>
-            <div class="progress-track"><div id="stt-download-fill" class="progress-fill"></div></div>
-          </div>
-        </div>
+          </section>
 
-        <div id="stt-external-panel" class="pref-grid hidden">
-          <label class="pref-field">
-            <span>URL base STT</span>
-            <input id="cfg-stt-url" type="url" class="pref-input" placeholder="https://api.openai.com/v1" />
-          </label>
-          <label class="pref-field">
-            <span>Modelo STT</span>
-            <input id="cfg-stt-model" type="text" class="pref-input" placeholder="gpt-4o-mini-transcribe" />
-          </label>
-          <label class="pref-field">
-            <span>API Key STT</span>
-            <input id="cfg-stt-key" type="password" class="pref-input" placeholder="Dejar vacío para mantener" />
-          </label>
-        </div>
+          <!-- Panel 2: STT -->
+          <section class="settings-panel" id="pref-stt-section" data-settings-panel="stt" role="tabpanel">
+            <div class="pref-stack">
+              <label class="pref-field">
+                <span>Proveedor de transcripción</span>
+                <select id="cfg-stt-preset" class="pref-input">
+                  <option value="local">Local · CrispASR (Cohere Nano / Parakeet v3)</option>
+                  <option value="openai">OpenAI · Whisper / gpt-4o-mini-transcribe</option>
+                  <option value="mistral">Mistral · Voxtral</option>
+                  <option value="groq">Groq · Whisper Large v3 Turbo</option>
+                  <option value="custom">API OpenAI-compatible personalizada</option>
+                </select>
+              </label>
 
-        <div class="pref-foot">
-          <span id="stt-health-text" class="modal-sub">Comprobando voz...</span>
-          <button type="button" id="btn-save-stt" class="mac-save-btn">Guardar STT</button>
-        </div>
-      </section>
+              <label class="pref-field" id="stt-quant-field">
+                <span>Modelo local (CrispASR)</span>
+                <select id="cfg-stt-quant" class="pref-input">
+                  <option value="cohere-q5_k">Cohere Nano Q5_K · Recomendado (~339 MB)</option>
+                  <option value="cohere-q8_0">Cohere Nano Q8_0 · Máxima precisión (~504 MB)</option>
+                  <option value="cohere-q4_k">Cohere Nano Q4_K · Mínimo (~283 MB)</option>
+                  <option value="parakeet-v3-q8_0">Parakeet v3 Q8_0 · 4× más rápido · 25 idiomas UE (~674 MB)</option>
+                  <option value="parakeet-v3-q5_0">Parakeet v3 Q5_0 · Rápido y ligero · 25 idiomas UE (~470 MB)</option>
+                </select>
+              </label>
 
-      <section class="pref-group" id="pref-llm-section">
-        <h3>Proveedor de IA (LLM · OpenAI-compatible)</h3>
-        <div class="pref-grid">
-          <label class="pref-field">
-            <span>Proveedor predefinido</span>
-            <select id="cfg-llm-preset" class="pref-input">
-              <option value="mistral">Mistral</option>
-              <option value="opencode">OpenCode</option>
-              <option value="openai">OpenAI</option>
-              <option value="deepseek">DeepSeek</option>
-              <option value="ollama">Ollama (local sin API Key)</option>
-              <option value="custom">Personalizado</option>
-            </select>
-          </label>
-          <label class="pref-field">
-            <span>URL base</span>
-            <input id="cfg-llm-url" type="url" class="pref-input" placeholder="https://api.mistral.ai/v1" />
-          </label>
-          <label class="pref-field">
-            <span>Modelo rápido</span>
-            <input id="cfg-llm-model" type="text" class="pref-input" placeholder="mistral-small-latest" />
-          </label>
-          <label class="pref-field">
-            <span>Modelo acta final (opcional)</span>
-            <input id="cfg-llm-deep-model" type="text" class="pref-input" placeholder="Mismo modelo si vacío" />
-          </label>
-          <label class="pref-field">
-            <span>API Key (se guarda en .env)</span>
-            <input id="cfg-llm-key" type="password" class="pref-input" placeholder="sk-... (vacío para mantener)" />
-          </label>
-        </div>
-        <div class="pref-foot">
-          <span id="llm-save-status" class="modal-sub">Sin configurar</span>
-          <button type="button" id="btn-save-llm" class="mac-save-btn">Guardar IA</button>
-        </div>
-      </section>
+              <div id="stt-local-panel" class="pref-subpanel">
+                <div class="pref-action-row">
+                  <span id="stt-local-status" class="pref-status-copy">Comprobando modelo local...</span>
+                  <button type="button" id="btn-install-local-stt" class="mac-text-btn bordered">Descargar modelo</button>
+                </div>
+                <div id="stt-download-wrap" class="download-progress hidden">
+                  <div class="progress-meta">
+                    <span id="stt-download-msg">Preparando descarga...</span>
+                    <span id="stt-download-pct" class="tabular">0%</span>
+                  </div>
+                  <div class="progress-track"><div id="stt-download-fill" class="progress-fill"></div></div>
+                </div>
+              </div>
 
-      <section class="pref-group">
-        <h3>Carpeta de ADRs</h3>
-        <div class="pref-inline">
-          <input id="cfg-adr-dir" type="text" class="pref-input" placeholder="./docs/adr" />
-          <button type="button" id="btn-reload-adrs" class="mac-text-btn bordered">Recargar</button>
+              <div id="stt-external-panel" class="pref-stack hidden">
+                <label class="pref-field">
+                  <span>URL base STT</span>
+                  <input id="cfg-stt-url" type="url" class="pref-input" placeholder="https://api.openai.com/v1" />
+                </label>
+                <div class="pref-grid">
+                  <label class="pref-field">
+                    <span>Modelo STT</span>
+                    <input id="cfg-stt-model" type="text" class="pref-input" placeholder="gpt-4o-mini-transcribe" />
+                  </label>
+                  <label class="pref-field">
+                    <span>API Key STT</span>
+                    <input id="cfg-stt-key" type="password" class="pref-input" placeholder="Dejar vacío para mantener" />
+                  </label>
+                </div>
+              </div>
+
+              <div class="pref-foot">
+                <span id="stt-health-text" class="pref-status-copy">Comprobando voz...</span>
+                <button type="button" id="btn-save-stt" class="mac-save-btn">Guardar STT</button>
+              </div>
+            </div>
+          </section>
+
+          <!-- Panel 3: LLM -->
+          <section class="settings-panel" id="pref-llm-section" data-settings-panel="llm" role="tabpanel">
+            <div class="pref-stack">
+              <div class="pref-grid">
+                <label class="pref-field">
+                  <span>Proveedor predefinido</span>
+                  <select id="cfg-llm-preset" class="pref-input">
+                    <option value="mistral">Mistral</option>
+                    <option value="opencode">OpenCode</option>
+                    <option value="openai">OpenAI</option>
+                    <option value="deepseek">DeepSeek</option>
+                    <option value="ollama">Ollama (local sin API Key)</option>
+                    <option value="custom">Personalizado</option>
+                  </select>
+                </label>
+                <label class="pref-field">
+                  <span>URL base</span>
+                  <input id="cfg-llm-url" type="url" class="pref-input" placeholder="https://api.mistral.ai/v1" />
+                </label>
+              </div>
+
+              <div class="pref-grid">
+                <label class="pref-field">
+                  <span>Modelo rápido (en vivo)</span>
+                  <input id="cfg-llm-model" type="text" class="pref-input" placeholder="mistral-small-latest" />
+                </label>
+                <label class="pref-field">
+                  <span>Modelo acta final (opcional)</span>
+                  <input id="cfg-llm-deep-model" type="text" class="pref-input" placeholder="Mismo modelo si vacío" />
+                </label>
+              </div>
+
+              <label class="pref-field">
+                <span>API Key (se guarda de forma local en .env)</span>
+                <input id="cfg-llm-key" type="password" class="pref-input" placeholder="sk-... (dejar vacío para mantener la actual)" />
+              </label>
+
+              <div class="pref-foot">
+                <span id="llm-save-status" class="pref-status-copy">Sin configurar</span>
+                <button type="button" id="btn-save-llm" class="mac-save-btn">Guardar IA</button>
+              </div>
+            </div>
+          </section>
+
+          <!-- Panel 4: ADRs -->
+          <section class="settings-panel" data-settings-panel="adrs" role="tabpanel">
+            <div class="pref-stack">
+              <label class="pref-field">
+                <span>Carpeta de documentos ADR (Markdown)</span>
+                <div class="pref-inline">
+                  <input id="cfg-adr-dir" type="text" class="pref-input" placeholder="./docs/adr" />
+                  <button type="button" id="btn-reload-adrs" class="mac-text-btn bordered">Recargar</button>
+                </div>
+              </label>
+              <div id="adr-list-preview" class="pref-adr-list"></div>
+            </div>
+          </section>
         </div>
-        <div id="adr-list-preview" class="pref-adr-list"></div>
-      </section>
+      </div>
     </div>
   </dialog>
 

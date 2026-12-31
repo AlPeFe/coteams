@@ -86,6 +86,8 @@
     btnCloseAdr: $("btn-close-adr"),
 
     settingsDialog: $("settings-dialog"),
+    settingsPanelTitle: $("settings-panel-title"),
+    settingsPanelDesc: $("settings-panel-desc"),
     btnCloseSettings: $("btn-close-settings"),
     cfgRemoteMode: $("cfg-remote-mode"),
     cfgProcessSelect: $("cfg-process-select"),
@@ -1261,14 +1263,52 @@
     window.location.href = `/api/meetings/${state.viewingMeetingId}/export`;
   });
 
+  const SETTINGS_META = {
+    audio: {
+      title: "Audio de Microsoft Teams",
+      desc: "Captura por proceso para Teams Desktop y Teams PWA, más tu micrófono local.",
+    },
+    stt: {
+      title: "Transcripción de voz (STT)",
+      desc: "Usa modelos locales en CrispASR (Cohere Nano o Parakeet v3) o una API OpenAI-compatible.",
+    },
+    llm: {
+      title: "Proveedor de IA (LLM)",
+      desc: "Conecta OpenCode, Mistral, OpenAI, DeepSeek u Ollama. La configuración se guarda en .env.",
+    },
+    adrs: {
+      title: "Decisiones de arquitectura (ADRs)",
+      desc: "Documentos Markdown cargados en modo Participant para rebatir y auditar propuestas.",
+    },
+  };
+
+  function setSettingsTab(tabKey) {
+    const key = SETTINGS_META[tabKey] ? tabKey : "audio";
+    document.querySelectorAll("[data-settings-tab]").forEach((btn) => {
+      const active = btn.dataset.settingsTab === key;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-selected", String(active));
+    });
+    document.querySelectorAll("[data-settings-panel]").forEach((panel) => {
+      panel.classList.toggle("active", panel.dataset.settingsPanel === key);
+    });
+    const meta = SETTINGS_META[key];
+    if (meta) {
+      els.settingsPanelTitle.textContent = meta.title;
+      els.settingsPanelDesc.textContent = meta.desc;
+    }
+  }
+
+  document.querySelectorAll("[data-settings-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => setSettingsTab(btn.dataset.settingsTab));
+  });
+
   async function openSettings(focusSection = null) {
+    setSettingsTab(focusSection || "audio");
     await refreshAudioSources();
     els.settingsDialog.showModal();
-    if (focusSection === "stt") {
-      els.prefSttSection.scrollIntoView({ behavior: "smooth", block: "start" });
-    } else if (focusSection === "llm") {
-      els.prefLlmSection.scrollIntoView({ behavior: "smooth", block: "start" });
-    }
+    const activeTabBtn = els.settingsDialog.querySelector(".settings-tab.active");
+    if (activeTabBtn) activeTabBtn.focus({ preventScroll: true });
   }
 
   els.btnSettings.addEventListener("click", () => openSettings());
@@ -1413,7 +1453,7 @@
   }
   initLaunchSplash();
 
-  // Support ?inspector=1 query param for deep-linking directly with transcript open
+  // Support ?inspector=1 and ?settings=audio|stt|llm|adrs query params
   if (params.get("inspector") === "1") {
     setInspectorOpen(true);
   }
@@ -1433,5 +1473,13 @@
     runCopilotAction(action);
   });
 
-  refreshStatus().then(connectWebSocket);
+  const initialSettingsTab = params.get("settings");
+  if (initialSettingsTab) {
+    refreshStatus().then(() => {
+      openSettings(initialSettingsTab);
+      connectWebSocket();
+    });
+  } else {
+    refreshStatus().then(connectWebSocket);
+  }
 })();
