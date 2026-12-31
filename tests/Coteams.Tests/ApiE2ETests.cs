@@ -438,6 +438,24 @@ public sealed class ApiE2ETests : IDisposable
 
         var checkA = await client.GetAsync($"/api/meetings/{meetingAId}");
         Assert.Equal(HttpStatusCode.NotFound, checkA.StatusCode);
+
+        // 7. Calling POST /api/meetings or POST /api/meetings/next repeatedly while empty never creates infinite blank sessions.
+        var draft1 = await client.PostAsJsonAsync("/api/meetings", new { title = "Borrador 1" });
+        var draft2 = await client.PostAsJsonAsync("/api/meetings", new { title = "Borrador 2" });
+        string d1Id, d2Id;
+        using (var d1 = JsonDocument.Parse(await draft1.Content.ReadAsStringAsync()))
+            d1Id = d1.RootElement.GetProperty("meeting").GetProperty("id").GetString()!;
+        using (var d2 = JsonDocument.Parse(await draft2.Content.ReadAsStringAsync()))
+            d2Id = d2.RootElement.GetProperty("meeting").GetProperty("id").GetString()!;
+        Assert.Equal(d1Id, d2Id);
+
+        // Live Meeting C has 0 segments -> calling /api/meetings/next reuses Meeting C instead of spawning another blank session.
+        var nextOnEmpty = await client.PostAsJsonAsync("/api/meetings/next", new { title = "Reunión C renombrada" });
+        Assert.Equal(HttpStatusCode.OK, nextOnEmpty.StatusCode);
+        using (var doc = JsonDocument.Parse(await nextOnEmpty.Content.ReadAsStringAsync()))
+        {
+            Assert.Equal(meetingCId, doc.RootElement.GetProperty("meeting").GetProperty("id").GetString());
+        }
     }
 
     private static async Task<string> PostSseActionAsync(HttpClient client, string action, string userNote, string meetingId)

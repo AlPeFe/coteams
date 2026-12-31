@@ -168,6 +168,7 @@ public sealed class MeetingEngine : IDisposable
 
     /// <summary>
     /// Creates a draft meeting session without interrupting any live recording running in parallel.
+    /// Reuses an existing empty non-recording meeting so empty sessions can never pile up infinitely.
     /// </summary>
     public MeetingRecord CreateDraftMeeting(
         string title = "",
@@ -177,6 +178,27 @@ public sealed class MeetingEngine : IDisposable
     {
         var resolvedRole = role ?? CurrentRole;
         var resolvedLang = string.IsNullOrWhiteSpace(language) ? CurrentLanguage : language.Trim();
+        var resolvedAdrDir = string.IsNullOrWhiteSpace(adrDir) ? Adrs.AdrDir : adrDir.Trim();
+
+        var emptyReusable = FindReusableEmptyMeeting(excludeMeetingId: RecordingMeetingId);
+        if (emptyReusable is not null)
+        {
+            var nextTitle = string.IsNullOrWhiteSpace(title) ? emptyReusable.Title : title.Trim();
+            var reused = Store.UpdateMeeting(
+                emptyReusable.Id,
+                title: nextTitle,
+                role: resolvedRole.ToApiString(),
+                language: resolvedLang,
+                adrDir: resolvedAdrDir) ?? emptyReusable;
+
+            if (string.IsNullOrWhiteSpace(ActiveMeetingId))
+            {
+                ActiveMeetingId = reused.Id;
+            }
+
+            return reused;
+        }
+
         var meetingTitle = string.IsNullOrWhiteSpace(title)
             ? $"Reunión Teams {DateTime.Now:yyyy-MM-dd HH:mm}"
             : title.Trim();
@@ -185,7 +207,7 @@ public sealed class MeetingEngine : IDisposable
             title: meetingTitle,
             role: resolvedRole.ToApiString(),
             language: resolvedLang,
-            adrDir: string.IsNullOrWhiteSpace(adrDir) ? Adrs.AdrDir : adrDir.Trim());
+            adrDir: resolvedAdrDir);
 
         if (string.IsNullOrWhiteSpace(ActiveMeetingId))
         {
@@ -194,6 +216,39 @@ public sealed class MeetingEngine : IDisposable
 
         Broadcast(new { type = "meeting_created", meeting });
         return meeting;
+    }
+
+    private bool IsMeetingEmpty(string meetingId)
+    {
+        var m = Store.GetMeeting(meetingId);
+        if (m is null)
+        {
+            return false;
+        }
+
+        return string.IsNullOrWhiteSpace(m.RollingSummary) &&
+               string.IsNullOrWhiteSpace(m.FinalMinutes) &&
+               Store.ListSegments(meetingId).Count == 0 &&
+               Store.ListInsights(meetingId).Count == 0;
+    }
+
+    private MeetingRecord? FindReusableEmptyMeeting(string? excludeMeetingId = null)
+    {
+        foreach (var m in Store.ListMeetings(limit: 20))
+        {
+            if (!string.IsNullOrWhiteSpace(excludeMeetingId) &&
+                string.Equals(m.Id, excludeMeetingId, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (IsMeetingEmpty(m.Id))
+            {
+                return m;
+            }
+        }
+
+        return null;
     }
 
     public async Task<MeetingStartedEvent> StartMeetingAsync(
@@ -304,13 +359,11 @@ public sealed class MeetingEngine : IDisposable
             var resolvedResumeId = resumeMeetingId?.Trim();
             if (string.IsNullOrWhiteSpace(resolvedResumeId))
             {
-                // Reuse the latest empty meeting if it has no segments and no insights, preventing duplicate blank entries.
-                var latest = Store.ListMeetings(limit: 1).FirstOrDefault();
-                if (latest is not null &&
-                    Store.ListSegments(latest.Id).Count == 0 &&
-                    Store.ListInsights(latest.Id).Count == 0)
+                // Reuse any existing empty non-recording meeting so blank sessions never accumulate.
+                var emptyReusable = FindReusableEmptyMeeting();
+                if (emptyReusable is not null)
                 {
-                    resolvedResumeId = latest.Id;
+                    resolvedResumeId = emptyReusable.Id;
                 }
             }
 
@@ -419,6 +472,25 @@ public sealed class MeetingEngine : IDisposable
 
             var prevId = RecordingMeetingId ?? ActiveMeetingId;
 
+            // If the current recording session has zero content and no explicit different target was chosen,
+            // keep recording in the current empty session instead of creating infinite empty sessions.
+            if (!string.IsNullOrWhiteSpace(prevId) &&
+                string.IsNullOrWhiteSpace(targetMeetingId) &&
+                IsMeetingEmpty(prevId))
+            {
+                var current = Store.GetMeeting(prevId)!;
+                var updated = !string.IsNullOrWhiteSpace(title)
+                    ? Store.UpdateMeeting(prevId, title: title.Trim()) ?? current
+                    : current;
+
+                return new MeetingStartedEvent(
+                    Type: "meeting_started",
+                    Meeting: updated,
+                    Capture: CaptureInfo,
+                    AdrCount: Adrs.Docs.Count,
+                    PreviousMeeting: null);
+            }
+
             // Flush any buffered speech into the previous meeting before switching target ID.
             try
             {
@@ -452,8 +524,18 @@ public sealed class MeetingEngine : IDisposable
             }
 
             MeetingRecord nextMeeting;
-            if (!string.IsNullOrWhiteSpace(targetMeetingId) &&
-                Store.GetMeeting(targetMeetingId.Trim()) is { } existingTarget)
+            var resolvedTargetId = targetMeetingId?.Trim();
+            if (string.IsNullOrWhiteSpace(resolvedTargetId))
+            {
+                var emptyReusable = FindReusableEmptyMeeting(excludeMeetingId: prevId);
+                if (emptyReusable is not null)
+                {
+                    resolvedTargetId = emptyReusable.Id;
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(resolvedTargetId) &&
+                Store.GetMeeting(resolvedTargetId) is { } existingTarget)
             {
                 var updatedTitle = string.IsNullOrWhiteSpace(title) ? existingTarget.Title : title.Trim();
                 nextMeeting = Store.UpdateMeeting(

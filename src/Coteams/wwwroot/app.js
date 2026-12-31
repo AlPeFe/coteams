@@ -1147,6 +1147,18 @@
   });
 
   els.btnNewMeeting.addEventListener("click", async () => {
+    // If already viewing an empty non-recording session, just focus its title instead of creating duplicates.
+    if (
+      state.viewingMeetingId &&
+      state.viewingMeetingId !== state.recordingMeetingId &&
+      state.segments.length === 0 &&
+      state.insights.length === 0
+    ) {
+      els.meetingTitleInput.focus();
+      els.frame.classList.remove("sidebar-open");
+      return;
+    }
+
     const defaultTitle = `Reunión ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
     const res = await fetch("/api/meetings", {
       method: "POST",
