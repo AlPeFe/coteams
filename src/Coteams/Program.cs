@@ -27,7 +27,7 @@ if (args.Length > 0)
             Coteams (.NET C#) — Local Microsoft Teams meeting copilot.
 
             Usage:
-              Coteams [serve] [--host 127.0.0.1] [--port 8765]
+              Coteams [serve] [--host 127.0.0.1] [--port 8765] [--exit-when-idle 5]
               Coteams list-audio
               Coteams check
             """);
@@ -77,9 +77,10 @@ if (args.Length > 0)
     }
 }
 
-// Parse optional `serve [--host H] [--port P]` flags while preserving standard ASP.NET Core args.
+// Parse optional `serve [--host H] [--port P] [--exit-when-idle SEC]` flags while preserving standard ASP.NET Core args.
 string? cliHost = null;
 int? cliPort = null;
+int idleShutdownSec = 0;
 var forwardedArgs = new List<string>();
 for (var i = 0; i < args.Length; i++)
 {
@@ -97,6 +98,19 @@ for (var i = 0; i < args.Length; i++)
         if (int.TryParse(args[++i], out var parsedPort) && parsedPort > 0)
         {
             cliPort = parsedPort;
+        }
+        continue;
+    }
+    if (string.Equals(args[i], "--exit-when-idle", StringComparison.OrdinalIgnoreCase))
+    {
+        if (i + 1 < args.Length && int.TryParse(args[i + 1], out var parsedSec) && parsedSec > 0)
+        {
+            idleShutdownSec = parsedSec;
+            i++;
+        }
+        else
+        {
+            idleShutdownSec = 5;
         }
         continue;
     }
@@ -145,6 +159,14 @@ builder.Services.AddSingleton<IAudioSourceDiscovery, ProcessDiscovery>();
 builder.Services.AddSingleton<IAudioCaptureManager, AudioCaptureManager>();
 builder.Services.AddSingleton<MeetingEngine>();
 builder.Services.AddHostedService<MeetingEngineHostedService>();
+if (idleShutdownSec > 0)
+{
+    builder.Services.AddHostedService(sp => new IdleShutdownHostedService(
+        sp.GetRequiredService<MeetingEngine>(),
+        sp.GetRequiredService<IHostApplicationLifetime>(),
+        sp.GetRequiredService<ILogger<IdleShutdownHostedService>>(),
+        TimeSpan.FromSeconds(idleShutdownSec)));
+}
 
 var app = builder.Build();
 
@@ -779,6 +801,66 @@ sealed class MeetingEngineHostedService(MeetingEngine engine) : IHostedService
 {
     public Task StartAsync(CancellationToken cancellationToken) => engine.StartupAsync(cancellationToken);
     public Task StopAsync(CancellationToken cancellationToken) => engine.ShutdownAsync(cancellationToken);
+}
+
+sealed class IdleShutdownHostedService(
+    MeetingEngine engine,
+    IHostApplicationLifetime lifetime,
+    ILogger<IdleShutdownHostedService> logger,
+    TimeSpan idleGrace) : BackgroundService
+{
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        var startedAt = DateTime.UtcNow;
+        var seenAnyClient = false;
+        DateTime? idleSince = null;
+
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            try
+            {
+                await Task.Delay(500, stoppingToken);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            if (engine.ConnectedClientCount > 0)
+            {
+                seenAnyClient = true;
+                idleSince = null;
+                continue;
+            }
+
+            if (!seenAnyClient)
+            {
+                // If no browser window connects within 60s after launch, exit cleanly to avoid orphan background daemons.
+                if ((DateTime.UtcNow - startedAt).TotalSeconds >= 60)
+                {
+                    logger.LogInformation("No Coteams UI window connected within 60s; shutting down to free resources.");
+                    lifetime.StopApplication();
+                    return;
+                }
+                continue;
+            }
+
+            // Wait for any background final-minutes or model download job to finish saving before shutting down.
+            if (engine.HasPendingBackgroundWork)
+            {
+                idleSince = null;
+                continue;
+            }
+
+            idleSince ??= DateTime.UtcNow;
+            if (DateTime.UtcNow - idleSince.Value >= idleGrace)
+            {
+                logger.LogInformation("All Coteams windows closed ({IdleSec:F0}s idle); shutting down to release RAM.", idleGrace.TotalSeconds);
+                lifetime.StopApplication();
+                return;
+            }
+        }
+    }
 }
 
 sealed record CreateMeetingRequest(

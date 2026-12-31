@@ -1062,9 +1062,20 @@
     };
 
     ws.onclose = () => {
-      setTimeout(connectWebSocket, 2500);
+      if (!state.isClosing) {
+        setTimeout(connectWebSocket, 2500);
+      }
     };
   }
+
+  window.addEventListener("pagehide", () => {
+    state.isClosing = true;
+    try {
+      state.ws?.close(1000, "window-closed");
+    } catch {
+      // Ignore close race.
+    }
+  });
 
   function applyTheme(theme) {
     document.documentElement.dataset.theme = theme;

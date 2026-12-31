@@ -127,12 +127,17 @@ if [[ "${NO_BROWSER}" != "1" ]]; then
 fi
 
 export CRISPASR_AUTO_START=false
+IDLE_ARGS=()
+if [[ "${NO_BROWSER}" != "1" ]]; then
+  IDLE_ARGS=(--exit-when-idle "${COTEAMS_IDLE_SHUTDOWN_SEC:-5}")
+fi
+
 if [[ -x "./publish/Coteams" ]]; then
-  ./publish/Coteams serve --host "$APP_HOST" --port "$APP_PORT" &
+  ./publish/Coteams serve --host "$APP_HOST" --port "$APP_PORT" "${IDLE_ARGS[@]}" &
 elif [[ -f "./publish/Coteams.dll" ]]; then
-  dotnet ./publish/Coteams.dll serve --host "$APP_HOST" --port "$APP_PORT" &
+  dotnet ./publish/Coteams.dll serve --host "$APP_HOST" --port "$APP_PORT" "${IDLE_ARGS[@]}" &
 else
-  dotnet run --project src/Coteams/Coteams.csproj -c Release -- serve --host "$APP_HOST" --port "$APP_PORT" &
+  dotnet run --project src/Coteams/Coteams.csproj -c Release -- serve --host "$APP_HOST" --port "$APP_PORT" "${IDLE_ARGS[@]}" &
 fi
 APP_PID=$!
 wait "$APP_PID"

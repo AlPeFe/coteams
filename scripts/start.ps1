@@ -110,11 +110,16 @@ try {
     }
 
     $env:CRISPASR_AUTO_START = "false"
+    $ServeArgs = @("serve", "--host", $AppHost, "--port", "$AppPort")
+    if (-not $NoBrowser) {
+        $IdleSec = if ($env:COTEAMS_IDLE_SHUTDOWN_SEC) { $env:COTEAMS_IDLE_SHUTDOWN_SEC } else { "5" }
+        $ServeArgs += @("--exit-when-idle", "$IdleSec")
+    }
     $PublishedExe = Join-Path $RootDir "publish\Coteams.exe"
     if (Test-Path $PublishedExe) {
-        & $PublishedExe serve --host $AppHost --port $AppPort
+        & $PublishedExe @ServeArgs
     } else {
-        dotnet run --project "src\Coteams\Coteams.csproj" -c Release -- serve --host $AppHost --port $AppPort
+        dotnet run --project "src\Coteams\Coteams.csproj" -c Release -- @ServeArgs
     }
 } finally {
     if ($SttProc -and -not $SttProc.HasExited) {

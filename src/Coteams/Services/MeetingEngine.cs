@@ -52,6 +52,8 @@ public sealed class MeetingEngine : IDisposable
     public int LastSegmentCountSummarized { get; private set; }
     public CaptureStatusInfo CaptureInfo { get; private set; } = new("idle", null, []);
     public IReadOnlyList<string> BackgroundMinutesJobs => [.. _backgroundMinutesJobs.Keys];
+    public int ConnectedClientCount => _subscribers.Count;
+    public bool HasPendingBackgroundWork => !_backgroundMinutesJobs.IsEmpty || Installer.IsInstallInProgress;
 
     [ActivatorUtilitiesConstructor]
     public MeetingEngine(
