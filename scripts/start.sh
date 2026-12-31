@@ -89,6 +89,28 @@ else
 fi
 
 URL="http://${APP_HOST}:${APP_PORT}"
+
+open_ui_window() {
+  if command -v chromium >/dev/null 2>&1; then
+    chromium --app="${URL}" --class=coteams --window-size=1120,760 >/dev/null 2>&1 &
+  elif command -v google-chrome >/dev/null 2>&1; then
+    google-chrome --app="${URL}" --class=coteams --window-size=1120,760 >/dev/null 2>&1 &
+  elif command -v brave-browser >/dev/null 2>&1; then
+    brave-browser --app="${URL}" --class=coteams --window-size=1120,760 >/dev/null 2>&1 &
+  elif command -v xdg-open >/dev/null 2>&1; then
+    xdg-open "${URL}" >/dev/null 2>&1 &
+  fi
+}
+
+# Si Coteams ya está escuchando y sano en URL, abre solo la ventana sin duplicar el servidor
+if curl -fsS "${URL}/" >/dev/null 2>&1 && curl -fsS "${URL}/api/status" >/dev/null 2>&1; then
+  echo "==> Coteams ya está activo en ${URL}."
+  if [[ "${NO_BROWSER}" != "1" ]]; then
+    open_ui_window
+  fi
+  exit 0
+fi
+
 echo "==> Arrancando Coteams (.NET C#) en ${URL}"
 
 # Abrir mini ventana en segundo plano cuando el servidor responda
@@ -96,15 +118,7 @@ if [[ "${NO_BROWSER}" != "1" ]]; then
   (
     for _ in $(seq 1 25); do
       if curl -fsS "${URL}/api/status" >/dev/null 2>&1; then
-        if command -v chromium >/dev/null 2>&1; then
-          chromium --app="${URL}" --class=coteams --window-size=1120,760 >/dev/null 2>&1 &
-        elif command -v google-chrome >/dev/null 2>&1; then
-          google-chrome --app="${URL}" --class=coteams --window-size=1120,760 >/dev/null 2>&1 &
-        elif command -v brave-browser >/dev/null 2>&1; then
-          brave-browser --app="${URL}" --class=coteams --window-size=1120,760 >/dev/null 2>&1 &
-        elif command -v xdg-open >/dev/null 2>&1; then
-          xdg-open "${URL}" >/dev/null 2>&1 &
-        fi
+        open_ui_window
         break
       fi
       sleep 0.4
