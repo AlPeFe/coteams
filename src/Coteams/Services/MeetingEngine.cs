@@ -668,6 +668,11 @@ public sealed class MeetingEngine : IDisposable
         bool drainPending = true,
         CancellationToken cancellationToken = default)
     {
+        if (_disposed)
+        {
+            return new MeetingStoppedEvent("meeting_stopped", null, new CaptureStatusInfo("stopped", null, []));
+        }
+
         await _lifecycleGate.WaitAsync(cancellationToken);
         try
         {
@@ -675,7 +680,7 @@ public sealed class MeetingEngine : IDisposable
         }
         finally
         {
-            _lifecycleGate.Release();
+            try { _lifecycleGate.Release(); } catch (ObjectDisposedException) { }
         }
     }
 
@@ -1313,10 +1318,9 @@ public sealed class MeetingEngine : IDisposable
 
         _crispAsrProc?.Stop();
         _crispAsrProc = null;
-        _workerCts?.Cancel();
-        _workerCts?.Dispose();
+        try { _workerCts?.Cancel(); } catch (ObjectDisposedException) { }
+        try { _workerCts?.Dispose(); } catch (ObjectDisposedException) { }
         Store.Dispose();
-        _lifecycleGate.Dispose();
     }
 }
 
