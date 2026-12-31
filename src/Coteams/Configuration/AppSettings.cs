@@ -34,11 +34,11 @@ public sealed class AppSettings
     public string AudioMicDevice { get; set; } = "";
     public string AudioRemoteDevice { get; set; } = "";
 
-    // VAD chunking (tuned for Cohere Transcribe 2 Nano 4-12s segments)
-    public double VadMinSpeechSec { get; set; } = 4.0;
-    public double VadMaxChunkSec { get; set; } = 12.0;
-    public double VadSilenceSplitSec { get; set; } = 0.65;
-    public double VadEnergyThreshold { get; set; } = 0.012;
+    // VAD chunking (low-latency 1.6-5s segments; CrispASR runs at ~25-30x realtime on CPU)
+    public double VadMinSpeechSec { get; set; } = 1.6;
+    public double VadMaxChunkSec { get; set; } = 5.0;
+    public double VadSilenceSplitSec { get; set; } = 0.45;
+    public double VadEnergyThreshold { get; set; } = 0.008;
     public string SileroVadOnnx { get; set; } = "./models/silero_vad.onnx";
 
     // Roles & ADRs
@@ -224,10 +224,10 @@ public sealed class AppSettings
             AudioMicDevice = GetString("AUDIO_MIC_DEVICE", ""),
             AudioRemoteDevice = GetString("AUDIO_REMOTE_DEVICE", ""),
 
-            VadMinSpeechSec = GetDouble("VAD_MIN_SPEECH_SEC", 4.0, 1.0, 15.0),
-            VadMaxChunkSec = GetDouble("VAD_MAX_CHUNK_SEC", 12.0, 4.0, 30.0),
-            VadSilenceSplitSec = GetDouble("VAD_SILENCE_SPLIT_SEC", 0.65, 0.2, 3.0),
-            VadEnergyThreshold = GetDouble("VAD_ENERGY_THRESHOLD", 0.012, 0.001, 0.5),
+            VadMinSpeechSec = GetDouble("VAD_MIN_SPEECH_SEC", 1.6, 0.8, 15.0),
+            VadMaxChunkSec = GetDouble("VAD_MAX_CHUNK_SEC", 5.0, 2.5, 30.0),
+            VadSilenceSplitSec = GetDouble("VAD_SILENCE_SPLIT_SEC", 0.45, 0.2, 3.0),
+            VadEnergyThreshold = GetDouble("VAD_ENERGY_THRESHOLD", 0.008, 0.001, 0.5),
             SileroVadOnnx = GetNonEmptyString("SILERO_VAD_ONNX", "./models/silero_vad.onnx"),
 
             DefaultRole = EnumApiExtensions.ParseRole(GetNonEmptyString("DEFAULT_ROLE", "participant")),

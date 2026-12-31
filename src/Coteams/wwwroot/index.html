@@ -95,7 +95,7 @@
 
           <nav class="ghost-tabs" role="tablist" aria-label="Secciones de la nota">
             <button type="button" class="ghost-tab active" data-view="live" role="tab" aria-selected="true">En vivo</button>
-            <button type="button" class="ghost-tab" data-view="notes" role="tab" aria-selected="false">Resumen y acta</button>
+            <button type="button" class="ghost-tab" data-view="notes" role="tab" aria-selected="false">Acta final</button>
           </nav>
         </div>
 
@@ -187,11 +187,11 @@
             </div>
           </div>
 
-          <!-- View 1: Live Copilot Stream (borderless document flow, zero card walls) -->
-          <section id="view-live" class="sheet-view active" aria-label="Copiloto en vivo">
+          <!-- View 1: Live Notes (in-place summary) + Focused Copilot Responses -->
+          <section id="view-live" class="sheet-view active" aria-label="Notas en vivo y copiloto">
             <div class="sheet-empty" id="canvas-empty">
               <p class="empty-lead" id="copilot-heading">Listo para escuchar Microsoft Teams (Desktop o PWA) sin unir ningún bot.</p>
-              <p class="empty-sub">Pulsa el botón verde inferior cuando empiece la llamada, o usa <kbd>F1</kbd>–<kbd>F5</kbd> para rebatir con tus ADRs, resumir o redactar mensajes.</p>
+              <p class="empty-sub">Pulsa <strong>Escuchar</strong> abajo cuando empiece la llamada. La transcripción aparecerá a la derecha en ~2 s y aquí podrás actualizar las notas o pedir ayuda sobre tus ADRs.</p>
 
               <div id="setup-prompts" class="setup-prompts hidden">
                 <div id="setup-stt-row" class="setup-row hidden">
@@ -223,44 +223,55 @@
                 </div>
               </div>
             </div>
-            <div id="active-response-slot"></div>
-            <div id="insights-feed" class="entries-flow"></div>
-          </section>
 
-          <!-- View 2: Clean Summary & Minutes Document -->
-          <section id="view-notes" class="sheet-view" aria-label="Resumen y acta">
-            <div class="doc-block">
+            <!-- In-place Live Meeting Summary (updates in place, never piles up) -->
+            <div id="live-summary-section" class="doc-block hidden">
               <div class="doc-block-head">
-                <h2>Resumen rodante</h2>
-                <button type="button" class="link-action" data-action="rolling_summary">Actualizar</button>
+                <h2>Resumen de la reunión</h2>
+                <div class="doc-block-actions">
+                  <button type="button" id="btn-copy-summary" class="link-action muted-action">Copiar</button>
+                  <button type="button" class="link-action" data-action="rolling_summary">Actualizar</button>
+                </div>
               </div>
-              <div id="rolling-summary-body" class="prose muted-copy">
+              <div id="rolling-summary-body" class="md-prose muted-copy">
                 Todavía no se ha generado un resumen.
               </div>
             </div>
 
+            <!-- Focused Copilot Responses (rebuttals, chat drafts, custom questions only) -->
+            <div id="copilot-section" class="copilot-section hidden">
+              <div class="doc-block-head">
+                <h2>Copiloto</h2>
+              </div>
+              <div id="active-response-slot"></div>
+              <div id="insights-feed" class="entries-flow"></div>
+            </div>
+          </section>
+
+          <!-- View 2: Clean Final Minutes Document (dedicated, never mixed with chat) -->
+          <section id="view-notes" class="sheet-view" aria-label="Acta final">
             <div class="doc-block">
               <div class="doc-block-head">
                 <h2>Acta final</h2>
-                <button type="button" class="link-action" data-action="final_minutes">Generar acta</button>
+                <div class="doc-block-actions">
+                  <button type="button" id="btn-copy-minutes" class="link-action muted-action hidden">Copiar</button>
+                  <button type="button" id="btn-generate-minutes" class="link-action" data-action="final_minutes">Generar acta</button>
+                </div>
               </div>
-              <div id="final-minutes-body" class="prose muted-copy">
-                Pulsa «Generar acta» (F5) al terminar para obtener decisiones, tareas e impacto en ADRs.
+              <div id="final-minutes-body" class="md-prose muted-copy">
+                Pulsa «Generar acta» (F5) al terminar para obtener un documento ordenado con decisiones, responsables e impacto en ADRs.
               </div>
             </div>
           </section>
         </div>
       </div>
 
-      <!-- Granola-inspired Single Floating Bottom Pill + Whisper-Quiet Quick Actions -->
+      <!-- Granola-inspired Single Floating Bottom Pill + 3 Clear Quick Actions -->
       <div class="floating-bar-wrap">
         <div class="quick-strip" role="toolbar" aria-label="Acciones rápidas">
-          <button type="button" class="quick-link participant-only" data-action="rebut" title="Atajo F1">Rebatir</button>
-          <button type="button" class="quick-link participant-only" data-action="opinion" title="Atajo F2">Opinión ADR</button>
-          <button type="button" class="quick-link participant-only" data-action="adr_check">Auditar ADRs</button>
-          <button type="button" class="quick-link" data-action="draft_message" title="Atajo F3">Chat Teams</button>
-          <button type="button" class="quick-link" data-action="rolling_summary" title="Atajo F4">Resumir</button>
-          <button type="button" class="quick-link" data-action="final_minutes" title="Atajo F5">Acta</button>
+          <button type="button" class="quick-link participant-only" data-action="rebut" title="Contrastar con tus ADRs (F1)">Rebatir / ADRs</button>
+          <button type="button" class="quick-link" data-action="draft_message" title="Redactar respuesta corta para el chat de Teams (F2)">Borrador chat</button>
+          <button type="button" class="quick-link" data-action="rolling_summary" title="Actualizar el resumen en su sitio (F3)">Actualizar notas</button>
         </div>
 
         <div class="mac-pill-dock">
@@ -338,7 +349,7 @@
     </div>
     <div class="modal-body">
       <p id="adr-modal-meta" class="modal-sub"></p>
-      <article id="adr-modal-content" class="prose"></article>
+      <article id="adr-modal-content" class="md-prose"></article>
     </div>
   </dialog>
 

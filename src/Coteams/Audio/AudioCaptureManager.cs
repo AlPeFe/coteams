@@ -455,6 +455,8 @@ public sealed class AudioCaptureManager : IAudioCaptureManager
             minSpeechSec: options.MinSpeechSec,
             maxChunkSec: options.MaxChunkSec,
             silenceSplitSec: options.SilenceSplitSec,
+            longPauseFlushSec: Math.Clamp(options.SilenceSplitSec * 2.2, 0.85, 1.35),
+            minShortUtteranceSec: 0.6,
             energyThreshold: options.EnergyThreshold,
             sileroOnnxPath: options.SileroOnnxPath);
 }

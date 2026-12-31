@@ -63,6 +63,11 @@
     viewNotes: $("view-notes"),
     canvasEmpty: $("canvas-empty"),
     copilotHeading: $("copilot-heading"),
+    liveSummarySection: $("live-summary-section"),
+    copilotSection: $("copilot-section"),
+    btnCopySummary: $("btn-copy-summary"),
+    btnCopyMinutes: $("btn-copy-minutes"),
+    btnGenerateMinutes: $("btn-generate-minutes"),
     activeResponseSlot: $("active-response-slot"),
     insightsFeed: $("insights-feed"),
     rollingSummaryBody: $("rolling-summary-body"),
@@ -70,6 +75,7 @@
 
     customAskForm: $("custom-ask-form"),
     customAskInput: $("custom-ask-input"),
+    pillSendBtn: document.querySelector(".pill-send"),
 
     segmentCount: $("segment-count"),
     transcriptSearch: $("transcript-search"),
@@ -210,18 +216,120 @@
       .replace(/"/g, "&quot;");
   }
 
-  function renderRichText(md) {
-    let safe = escapeHtml(md || "");
+  function renderInlineMarkdown(text) {
+    let safe = escapeHtml(text || "");
     safe = safe
-      .replace(/^### (.+)$/gm, "<strong>$1</strong>")
-      .replace(/^## (.+)$/gm, "<strong>$1</strong>")
       .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+      .replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>")
       .replace(/`([^`]+)`/g, "<code>$1</code>");
     safe = safe.replace(
       /\b(ADR-\d{1,5})\b/g,
       '<button type="button" class="adr-cite" data-adr-id="$1">$1</button>'
     );
     return safe;
+  }
+
+  function renderRichText(md) {
+    const lines = String(md || "").replace(/\r\n/g, "\n").split("\n");
+    const out = [];
+    let listTag = null;
+    let paraLines = [];
+
+    const flushPara = () => {
+      if (!paraLines.length) return;
+      out.push(`<p>${renderInlineMarkdown(paraLines.join(" "))}</p>`);
+      paraLines = [];
+    };
+
+    const closeList = () => {
+      if (!listTag) return;
+      out.push(`</${listTag}>`);
+      listTag = null;
+    };
+
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line) {
+        flushPara();
+        closeList();
+        continue;
+      }
+
+      if (/^---+$/.test(line) || /^\*\*\*+$/.test(line)) {
+        flushPara();
+        closeList();
+        out.push("<hr />");
+        continue;
+      }
+
+      const hMatch = line.match(/^(#{1,4})\s+(.+)$/);
+      if (hMatch) {
+        flushPara();
+        closeList();
+        const level = Math.min(4, Math.max(2, hMatch[1].length));
+        out.push(`<h${level}>${renderInlineMarkdown(hMatch[2])}</h${level}>`);
+        continue;
+      }
+
+      const quoteMatch = line.match(/^>\s?(.*)$/);
+      if (quoteMatch) {
+        flushPara();
+        closeList();
+        out.push(`<blockquote>${renderInlineMarkdown(quoteMatch[1])}</blockquote>`);
+        continue;
+      }
+
+      const ulMatch = line.match(/^[-*•]\s+(.+)$/);
+      if (ulMatch) {
+        flushPara();
+        if (listTag !== "ul") {
+          closeList();
+          listTag = "ul";
+          out.push("<ul>");
+        }
+        out.push(`<li>${renderInlineMarkdown(ulMatch[1])}</li>`);
+        continue;
+      }
+
+      const olMatch = line.match(/^\d+[.)]\s+(.+)$/);
+      if (olMatch) {
+        flushPara();
+        if (listTag !== "ol") {
+          closeList();
+          listTag = "ol";
+          out.push("<ol>");
+        }
+        out.push(`<li>${renderInlineMarkdown(olMatch[1])}</li>`);
+        continue;
+      }
+
+      closeList();
+      paraLines.push(line);
+    }
+
+    flushPara();
+    closeList();
+    return out.join("");
+  }
+
+  let currentSummaryMarkdown = "";
+  let currentMinutesMarkdown = "";
+
+  function syncActionButtonsState() {
+    const busy = Boolean(state.viewingMeetingId && state.streamingMeetings.has(state.viewingMeetingId));
+    document.querySelectorAll("[data-action]").forEach((btn) => {
+      btn.disabled = busy;
+    });
+    if (els.pillSendBtn) {
+      els.pillSendBtn.disabled = busy;
+    }
+    if (els.btnGenerateMinutes) {
+      els.btnGenerateMinutes.textContent = busy
+        ? "Generando..."
+        : currentMinutesMarkdown
+          ? "Regenerar acta"
+          : "Generar acta";
+    }
   }
 
   function syncTimer() {
@@ -441,43 +549,75 @@
       return;
     }
 
-    els.transcriptList.innerHTML = filtered
-      .map((seg, idx) => {
-        const isMe = seg.speaker.toLowerCase() === "yo" || seg.channel === "local";
-        const key = segmentKey(seg, idx);
-        const isNew = animateNew && !state.seenSegmentIds.has(key);
-        state.seenSegmentIds.add(key);
-        return `
-          <div class="bubble-wrap ${isMe ? "is-me" : ""} ${isNew ? "is-entering" : ""}">
+    // Group consecutive segments from the same speaker within 60s into clean readable turns.
+    const groups = [];
+    filtered.forEach((seg, idx) => {
+      const key = segmentKey(seg, idx);
+      const isNew = animateNew && !state.seenSegmentIds.has(key);
+      state.seenSegmentIds.add(key);
+      const isMe = seg.speaker.toLowerCase() === "yo" || seg.channel === "local";
+      const prev = groups[groups.length - 1];
+      if (prev && prev.isMe === isMe && prev.speaker === seg.speaker && Math.abs(seg.timestamp - prev.lastTs) <= 60) {
+        prev.texts.push(seg.text);
+        prev.lastTs = seg.timestamp;
+        if (isNew) prev.isNew = true;
+      } else {
+        groups.push({
+          speaker: seg.speaker,
+          isMe,
+          timestamp: seg.timestamp,
+          lastTs: seg.timestamp,
+          texts: [seg.text],
+          isNew,
+        });
+      }
+    });
+
+    els.transcriptList.innerHTML = groups
+      .map(
+        (g) => `
+          <div class="bubble-wrap ${g.isMe ? "is-me" : ""} ${g.isNew ? "is-entering" : ""}">
             <div class="bubble-meta">
-              <span>${escapeHtml(seg.speaker)}</span>
-              <span>${formatTime(seg.timestamp)}</span>
+              <span>${escapeHtml(g.speaker)}</span>
+              <span>${formatTime(g.timestamp)}</span>
             </div>
-            <div class="bubble">${escapeHtml(seg.text)}</div>
-          </div>`;
-      })
+            <div class="bubble">${escapeHtml(g.texts.join(" "))}</div>
+          </div>`
+      )
       .join("");
     els.transcriptList.scrollTop = els.transcriptList.scrollHeight;
   }
 
   function buildEntryHtml(kind, content, timestamp, isStreaming = false, isEntering = false) {
     const label = ACTION_LABELS[kind] || kind;
-    const timeStr = isStreaming ? "escribiendo..." : formatTime(timestamp);
+    const timeStr = isStreaming ? "generando..." : formatTime(timestamp);
     return `
       <article class="entry ${isEntering ? "is-entering" : ""}">
         <div class="entry-head">
           <span class="entry-label"><strong>${escapeHtml(label)}</strong> · ${escapeHtml(timeStr)}</span>
           <button type="button" class="entry-copy-btn" data-copy-text="${escapeHtml(content)}" ${isStreaming ? "disabled" : ""}>Copiar</button>
         </div>
-        <div class="entry-body">${renderRichText(content)}</div>
+        <div class="entry-body md-prose">${content ? renderRichText(content) : '<p class="muted-copy">Analizando...</p>'}</div>
       </article>`;
   }
 
+  function syncLiveEmptyState() {
+    const copilotItems = state.insights.filter(
+      (ins) => ins.kind !== "rolling_summary" && ins.kind !== "final_minutes"
+    );
+    const hasSummary = Boolean(currentSummaryMarkdown);
+    const hasCopilot = copilotItems.length > 0 || Boolean(els.activeResponseSlot.innerHTML.trim());
+    els.liveSummarySection.classList.toggle("hidden", !hasSummary);
+    els.copilotSection.classList.toggle("hidden", !hasCopilot);
+    els.canvasEmpty.classList.toggle("hidden", hasSummary || hasCopilot);
+  }
+
   function renderInsights(animateNew = false) {
-    const isStreamingHere = state.streamingMeetings.has(state.viewingMeetingId);
-    const hasContent = state.insights.length > 0 || isStreamingHere;
-    els.canvasEmpty.classList.toggle("hidden", hasContent);
-    els.insightsFeed.innerHTML = state.insights
+    // Keep rolling_summary & final_minutes in their dedicated documents, NEVER mixed into Copilot Q&A!
+    const copilotItems = state.insights.filter(
+      (ins) => ins.kind !== "rolling_summary" && ins.kind !== "final_minutes"
+    );
+    els.insightsFeed.innerHTML = copilotItems
       .map((ins, idx) => {
         const key = insightKey(ins, idx);
         const isNew = animateNew && !state.seenInsightIds.has(key);
@@ -485,25 +625,35 @@
         return buildEntryHtml(ins.kind, ins.content, ins.created_at, false, isNew);
       })
       .join("");
+    syncLiveEmptyState();
+    syncActionButtonsState();
   }
 
   function updateNotesPanels(meeting) {
-    if (meeting?.rolling_summary) {
+    currentSummaryMarkdown = meeting?.rolling_summary || "";
+    currentMinutesMarkdown = meeting?.final_minutes || "";
+
+    if (currentSummaryMarkdown) {
       els.rollingSummaryBody.classList.remove("muted-copy");
-      els.rollingSummaryBody.innerHTML = renderRichText(meeting.rolling_summary);
+      els.rollingSummaryBody.innerHTML = renderRichText(currentSummaryMarkdown);
     } else {
       els.rollingSummaryBody.classList.add("muted-copy");
       els.rollingSummaryBody.textContent = "Todavía no se ha generado un resumen.";
     }
 
-    if (meeting?.final_minutes) {
+    if (currentMinutesMarkdown) {
       els.finalMinutesBody.classList.remove("muted-copy");
-      els.finalMinutesBody.innerHTML = renderRichText(meeting.final_minutes);
+      els.finalMinutesBody.innerHTML = renderRichText(currentMinutesMarkdown);
+      els.btnCopyMinutes.classList.remove("hidden");
     } else {
       els.finalMinutesBody.classList.add("muted-copy");
       els.finalMinutesBody.textContent =
-        "Pulsa «Generar acta» (F5) al terminar para obtener decisiones, tareas e impacto en ADRs.";
+        "Pulsa «Generar acta» (F5) al terminar para obtener un documento ordenado con decisiones, responsables e impacto en ADRs.";
+      els.btnCopyMinutes.classList.add("hidden");
     }
+
+    syncLiveEmptyState();
+    syncActionButtonsState();
   }
 
   async function openAdrViewer(adrId) {
@@ -944,15 +1094,35 @@
     }
     if (state.streamingMeetings.has(targetMeetingId)) return;
 
-    if (action !== "rolling_summary" && action !== "final_minutes") {
+    const isSummary = action === "rolling_summary";
+    const isMinutes = action === "final_minutes";
+    const isDocumentAction = isSummary || isMinutes;
+
+    if (isMinutes) {
+      setView("notes");
+    } else {
       setView("live");
     }
 
     state.streamingMeetings.add(targetMeetingId);
+    syncActionButtonsState();
+
     if (state.viewingMeetingId === targetMeetingId) {
-      els.canvasEmpty.classList.add("hidden");
-      els.activeResponseSlot.innerHTML = buildEntryHtml(action, "", Date.now() / 1000, true, true);
+      if (isSummary) {
+        els.liveSummarySection.classList.remove("hidden");
+        els.canvasEmpty.classList.add("hidden");
+        els.rollingSummaryBody.classList.remove("muted-copy");
+        els.rollingSummaryBody.innerHTML = '<p class="muted-copy">Actualizando notas de la reunión...</p>';
+      } else if (isMinutes) {
+        els.finalMinutesBody.classList.remove("muted-copy");
+        els.finalMinutesBody.innerHTML = '<p class="muted-copy">Generando acta final...</p>';
+      } else {
+        els.copilotSection.classList.remove("hidden");
+        els.canvasEmpty.classList.add("hidden");
+        els.activeResponseSlot.innerHTML = buildEntryHtml(action, "", Date.now() / 1000, true, true);
+      }
     }
+
     let accumulated = "";
     const activeBodyEl = () => els.activeResponseSlot.querySelector(".entry-body");
 
@@ -982,45 +1152,47 @@
           const payload = JSON.parse(line.slice(5).trim());
           if (payload.error) {
             showAlert(payload.error);
-            if (state.viewingMeetingId === targetMeetingId) {
+            if (state.viewingMeetingId === targetMeetingId && !isDocumentAction) {
               els.activeResponseSlot.innerHTML = "";
             }
           } else if (payload.token) {
             accumulated += payload.token;
             if (state.viewingMeetingId === targetMeetingId) {
-              const bodyEl = activeBodyEl();
-              if (bodyEl) {
-                bodyEl.innerHTML = renderRichText(accumulated);
+              if (isSummary) {
+                currentSummaryMarkdown = accumulated;
+                els.rollingSummaryBody.classList.remove("muted-copy");
+                els.rollingSummaryBody.innerHTML = renderRichText(accumulated);
+              } else if (isMinutes) {
+                currentMinutesMarkdown = accumulated;
+                els.finalMinutesBody.classList.remove("muted-copy");
+                els.finalMinutesBody.innerHTML = renderRichText(accumulated);
+                els.btnCopyMinutes.classList.remove("hidden");
               } else {
-                els.activeResponseSlot.innerHTML = buildEntryHtml(action, accumulated, Date.now() / 1000, true, false);
+                const bodyEl = activeBodyEl();
+                if (bodyEl) {
+                  bodyEl.innerHTML = renderRichText(accumulated);
+                } else {
+                  els.activeResponseSlot.innerHTML = buildEntryHtml(action, accumulated, Date.now() / 1000, true, false);
+                }
               }
             }
           }
         }
       }
 
-      if (accumulated && state.viewingMeetingId === targetMeetingId) {
-        if (action === "rolling_summary") {
-          els.rollingSummaryBody.classList.remove("muted-copy");
-          els.rollingSummaryBody.innerHTML = renderRichText(accumulated);
-        } else if (action === "final_minutes") {
-          els.finalMinutesBody.classList.remove("muted-copy");
-          els.finalMinutesBody.innerHTML = renderRichText(accumulated);
-          setView("notes");
-        }
-      }
-      if (state.viewingMeetingId === targetMeetingId) {
+      if (state.viewingMeetingId === targetMeetingId && !isDocumentAction) {
         els.activeResponseSlot.innerHTML = "";
       }
     } catch (err) {
       showAlert(String(err));
-      if (state.viewingMeetingId === targetMeetingId) {
+      if (state.viewingMeetingId === targetMeetingId && !isDocumentAction) {
         els.activeResponseSlot.innerHTML = "";
       }
     } finally {
       state.streamingMeetings.delete(targetMeetingId);
       if (state.viewingMeetingId === targetMeetingId) {
         renderInsights();
+        syncActionButtonsState();
       }
     }
   }
@@ -1049,20 +1221,28 @@
         syncSessionControls();
       } else if (msg.type === "insight" && msg.insight) {
         if (msgMid === state.viewingMeetingId) {
-          state.insights.unshift(msg.insight);
-          renderInsights(true);
           if (msg.insight.kind === "final_minutes") {
+            currentMinutesMarkdown = msg.insight.content;
             els.finalMinutesBody.classList.remove("muted-copy");
             els.finalMinutesBody.innerHTML = renderRichText(msg.insight.content);
+            els.btnCopyMinutes.classList.remove("hidden");
+            syncActionButtonsState();
           } else if (msg.insight.kind === "rolling_summary") {
+            currentSummaryMarkdown = msg.insight.content;
             els.rollingSummaryBody.classList.remove("muted-copy");
             els.rollingSummaryBody.innerHTML = renderRichText(msg.insight.content);
+            syncLiveEmptyState();
+          } else {
+            state.insights.unshift(msg.insight);
+            renderInsights(true);
           }
         }
       } else if (msg.type === "rolling_summary" && msg.content) {
         if (msgMid === state.viewingMeetingId) {
+          currentSummaryMarkdown = msg.content;
           els.rollingSummaryBody.classList.remove("muted-copy");
           els.rollingSummaryBody.innerHTML = renderRichText(msg.content);
+          syncLiveEmptyState();
         }
       } else if (msg.type === "meeting_started" && msg.meeting) {
         state.recordingMeetingId = msg.meeting.id;
@@ -1342,6 +1522,20 @@
     runCopilotAction("custom", note);
   });
 
+  els.btnCopySummary.addEventListener("click", async () => {
+    if (!currentSummaryMarkdown) return;
+    await navigator.clipboard.writeText(currentSummaryMarkdown);
+    els.btnCopySummary.textContent = "Copiado";
+    setTimeout(() => (els.btnCopySummary.textContent = "Copiar"), 1400);
+  });
+
+  els.btnCopyMinutes.addEventListener("click", async () => {
+    if (!currentMinutesMarkdown) return;
+    await navigator.clipboard.writeText(currentMinutesMarkdown);
+    els.btnCopyMinutes.textContent = "Copiado";
+    setTimeout(() => (els.btnCopyMinutes.textContent = "Copiar"), 1400);
+  });
+
   els.btnExport.addEventListener("click", () => {
     if (!state.viewingMeetingId) return;
     window.location.href = `/api/meetings/${state.viewingMeetingId}/export`;
@@ -1545,14 +1739,13 @@
   window.addEventListener("keydown", (e) => {
     const map = {
       F1: "rebut",
-      F2: "opinion",
-      F3: "draft_message",
-      F4: "rolling_summary",
+      F2: "draft_message",
+      F3: "rolling_summary",
       F5: "final_minutes",
     };
     const action = map[e.key];
     if (!action) return;
-    if (state.role === "transcriber" && (action === "rebut" || action === "opinion")) return;
+    if (state.role === "transcriber" && action === "rebut") return;
     e.preventDefault();
     runCopilotAction(action);
   });

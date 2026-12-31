@@ -1023,21 +1023,115 @@ body {
 }
 
 .entry-body,
-.prose {
+.prose,
+.md-prose {
   font-size: 14.5px;
   line-height: 1.68;
   color: var(--ink);
-  white-space: pre-wrap;
   word-break: break-word;
 }
 
+.prose {
+  white-space: pre-wrap;
+}
+
+.md-prose > :first-child {
+  margin-top: 0;
+}
+
+.md-prose > :last-child {
+  margin-bottom: 0;
+}
+
+.md-prose h2 {
+  margin: 22px 0 8px;
+  font-family: var(--font-display);
+  font-size: 16px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  color: var(--ink);
+  padding-bottom: 5px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.md-prose h3,
+.md-prose h4 {
+  margin: 16px 0 6px;
+  font-size: 14.5px;
+  font-weight: 650;
+  color: var(--ink);
+}
+
+.md-prose p {
+  margin: 0 0 11px;
+}
+
+.md-prose ul,
+.md-prose ol {
+  margin: 0 0 12px;
+  padding-left: 20px;
+}
+
+.md-prose li {
+  margin: 0 0 6px;
+}
+
+.md-prose li:last-child {
+  margin-bottom: 0;
+}
+
+.md-prose blockquote {
+  margin: 12px 0;
+  padding: 8px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--sidebar);
+  color: var(--ink-secondary);
+}
+
+.md-prose hr {
+  border: 0;
+  border-top: 1px solid var(--hairline);
+  margin: 18px 0;
+}
+
 .entry-body code,
-.prose code {
+.prose code,
+.md-prose code {
   font-family: var(--font-mono);
   font-size: 12.5px;
   background: var(--sidebar);
   padding: 1px 5px;
   border-radius: 4px;
+}
+
+.doc-block-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.link-action.muted-action {
+  color: var(--ink-muted);
+  font-weight: 500;
+}
+
+.link-action:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.copilot-section {
+  padding-top: 22px;
+  border-top: 1px solid var(--hairline);
+}
+
+.copilot-section .doc-block-head {
+  margin-bottom: 14px;
+}
+
+#live-summary-section.hidden + .copilot-section {
+  padding-top: 0;
+  border-top: 0;
 }
 
 /* Quiet inline ADR proof chip */
