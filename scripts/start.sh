@@ -90,13 +90,16 @@ fi
 
 URL="http://${APP_HOST}:${APP_PORT}"
 
+UI_PROFILE_DIR="${XDG_CACHE_HOME:-${HOME}/.cache}/coteams-ui"
+mkdir -p "$UI_PROFILE_DIR"
+
 open_ui_window() {
   if command -v chromium >/dev/null 2>&1; then
-    chromium --app="${URL}" --class=coteams --window-size=1120,760 >/dev/null 2>&1 &
+    chromium --user-data-dir="${UI_PROFILE_DIR}" --app="${URL}" --class=coteams --window-size=1120,760 >/dev/null 2>&1 &
   elif command -v google-chrome >/dev/null 2>&1; then
-    google-chrome --app="${URL}" --class=coteams --window-size=1120,760 >/dev/null 2>&1 &
+    google-chrome --user-data-dir="${UI_PROFILE_DIR}" --app="${URL}" --class=coteams --window-size=1120,760 >/dev/null 2>&1 &
   elif command -v brave-browser >/dev/null 2>&1; then
-    brave-browser --app="${URL}" --class=coteams --window-size=1120,760 >/dev/null 2>&1 &
+    brave-browser --user-data-dir="${UI_PROFILE_DIR}" --app="${URL}" --class=coteams --window-size=1120,760 >/dev/null 2>&1 &
   elif command -v xdg-open >/dev/null 2>&1; then
     xdg-open "${URL}" >/dev/null 2>&1 &
   fi

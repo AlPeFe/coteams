@@ -328,6 +328,21 @@ app.MapPatch("/api/meetings/{id}", (string id, RenameMeetingRequest req, Meeting
     return Results.Json(new { meeting = updated }, MeetingEngine.ApiJsonOptions);
 });
 
+app.MapDelete("/api/meetings/{id}", (string id, MeetingEngine eng) =>
+{
+    if (string.Equals(id, eng.RecordingMeetingId, StringComparison.Ordinal))
+    {
+        return Results.Json(new { detail = "Detén la escucha antes de borrar la sesión activa." }, MeetingEngine.ApiJsonOptions, statusCode: 409);
+    }
+
+    if (!eng.DeleteMeeting(id))
+    {
+        return Results.Json(new { detail = "Reunión no encontrada" }, MeetingEngine.ApiJsonOptions, statusCode: 404);
+    }
+
+    return Results.Json(new { deleted = true, meeting_id = id }, MeetingEngine.ApiJsonOptions);
+});
+
 app.MapGet("/api/meetings/{id}", (string id, MeetingEngine eng) =>
 {
     var m = eng.Store.GetMeeting(id);

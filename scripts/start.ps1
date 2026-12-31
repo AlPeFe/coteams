@@ -77,10 +77,12 @@ try {
     $UiUrl = "http://${AppHost}:${AppPort}"
     Write-Host "==> Arrancando Coteams (.NET C#) en $UiUrl" -ForegroundColor Cyan
 
-    # 2) Abrir mini ventana (Edge --app o navegador por defecto) tras breve espera
+    # 2) Abrir mini ventana (Edge --app con perfil aislado para no mezclarse con Teams PWA)
     if (-not $NoBrowser) {
         Start-Job -ScriptBlock {
             param($TargetUrl)
+            $UiProfile = Join-Path $env:LOCALAPPDATA "Coteams\ui-profile"
+            New-Item -ItemType Directory -Force -Path $UiProfile | Out-Null
             for ($i = 0; $i -lt 25; $i++) {
                 try {
                     $r = Invoke-WebRequest -Uri "$TargetUrl/api/status" -TimeoutSec 2 -UseBasicParsing
@@ -93,11 +95,11 @@ try {
                             )
                             $foundEdge = $edgePaths | Where-Object { Test-Path $_ } | Select-Object -First 1
                             if ($foundEdge) {
-                                Start-Process $foundEdge -ArgumentList "--app=$TargetUrl", "--window-size=920,760"
+                                Start-Process $foundEdge -ArgumentList "--user-data-dir=$UiProfile", "--app=$TargetUrl", "--window-size=1120,760"
                                 break
                             }
                         } else {
-                            Start-Process $edge.Source -ArgumentList "--app=$TargetUrl", "--window-size=920,760"
+                            Start-Process $edge.Source -ArgumentList "--user-data-dir=$UiProfile", "--app=$TargetUrl", "--window-size=1120,760"
                             break
                         }
                         Start-Process $TargetUrl

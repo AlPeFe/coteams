@@ -250,37 +250,6 @@ public sealed class MeetingEngine : IDisposable
                 CurrentLanguage = language.Trim();
             }
 
-            MeetingRecord meeting;
-            if (!string.IsNullOrWhiteSpace(resumeMeetingId) &&
-                Store.GetMeeting(resumeMeetingId.Trim()) is { } existing)
-            {
-                var updatedTitle = string.IsNullOrWhiteSpace(title) ? existing.Title : title.Trim();
-                meeting = Store.UpdateMeeting(
-                    existing.Id,
-                    title: updatedTitle,
-                    role: CurrentRole.ToApiString(),
-                    language: CurrentLanguage,
-                    status: "active",
-                    adrDir: Adrs.AdrDir) ?? existing;
-            }
-            else
-            {
-                var meetingTitle = string.IsNullOrWhiteSpace(title)
-                    ? $"Reunión Teams {DateTime.Now:yyyy-MM-dd HH:mm}"
-                    : title.Trim();
-
-                meeting = Store.CreateMeeting(
-                    title: meetingTitle,
-                    role: CurrentRole.ToApiString(),
-                    language: CurrentLanguage,
-                    adrDir: Adrs.AdrDir);
-            }
-
-            ActiveMeetingId = meeting.Id;
-            RecordingMeetingId = meeting.Id;
-            LastSegmentCountSummarized = Store.ListSegments(meeting.Id).Count;
-            _lastSummarizedByMeeting[meeting.Id] = LastSegmentCountSummarized;
-
             var mode = string.IsNullOrWhiteSpace(remoteMode)
                 ? Settings.AudioRemoteMode
                 : remoteMode.Trim().ToLowerInvariant();
@@ -299,6 +268,81 @@ public sealed class MeetingEngine : IDisposable
                 SileroOnnxPath: Settings.SileroVadOnnx);
 
             CaptureInfo = CaptureManager.Start(options);
+
+            var captureLive = IsCaptureStatusLive(CaptureInfo.Status);
+            if (!captureLive)
+            {
+                try
+                {
+                    if (CaptureManager.IsRunning)
+                    {
+                        CaptureManager.Stop();
+                    }
+                }
+                catch
+                {
+                    // Ignore stop cleanup errors.
+                }
+
+                // Never create empty zombie meeting rows when Teams/audio capture could not start.
+                var existing = !string.IsNullOrWhiteSpace(resumeMeetingId)
+                    ? Store.GetMeeting(resumeMeetingId.Trim())
+                    : GetActiveMeeting();
+
+                var failPayload = new MeetingStartedEvent(
+                    Type: "meeting_start_failed",
+                    Meeting: existing,
+                    Capture: CaptureInfo,
+                    AdrCount: Adrs.Docs.Count,
+                    PreviousMeeting: prevMeeting);
+
+                Broadcast(failPayload);
+                return failPayload;
+            }
+
+            MeetingRecord meeting;
+            var resolvedResumeId = resumeMeetingId?.Trim();
+            if (string.IsNullOrWhiteSpace(resolvedResumeId))
+            {
+                // Reuse the latest empty meeting if it has no segments and no insights, preventing duplicate blank entries.
+                var latest = Store.ListMeetings(limit: 1).FirstOrDefault();
+                if (latest is not null &&
+                    Store.ListSegments(latest.Id).Count == 0 &&
+                    Store.ListInsights(latest.Id).Count == 0)
+                {
+                    resolvedResumeId = latest.Id;
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(resolvedResumeId) &&
+                Store.GetMeeting(resolvedResumeId) is { } existingMeeting)
+            {
+                var updatedTitle = string.IsNullOrWhiteSpace(title) ? existingMeeting.Title : title.Trim();
+                meeting = Store.UpdateMeeting(
+                    existingMeeting.Id,
+                    title: updatedTitle,
+                    role: CurrentRole.ToApiString(),
+                    language: CurrentLanguage,
+                    status: "active",
+                    adrDir: Adrs.AdrDir) ?? existingMeeting;
+            }
+            else
+            {
+                var meetingTitle = string.IsNullOrWhiteSpace(title)
+                    ? $"Reunión Teams {DateTime.Now:yyyy-MM-dd HH:mm}"
+                    : title.Trim();
+
+                meeting = Store.CreateMeeting(
+                    title: meetingTitle,
+                    role: CurrentRole.ToApiString(),
+                    language: CurrentLanguage,
+                    adrDir: Adrs.AdrDir);
+            }
+
+            ActiveMeetingId = meeting.Id;
+            RecordingMeetingId = meeting.Id;
+            LastSegmentCountSummarized = Store.ListSegments(meeting.Id).Count;
+            _lastSummarizedByMeeting[meeting.Id] = LastSegmentCountSummarized;
 
             _workerCts = new CancellationTokenSource();
             var workerToken = _workerCts.Token;
@@ -457,6 +501,43 @@ public sealed class MeetingEngine : IDisposable
         {
             _lifecycleGate.Release();
         }
+    }
+
+    public bool DeleteMeeting(string meetingId)
+    {
+        if (string.IsNullOrWhiteSpace(meetingId) ||
+            string.Equals(meetingId, RecordingMeetingId, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var deleted = Store.DeleteMeeting(meetingId);
+        if (deleted)
+        {
+            if (string.Equals(ActiveMeetingId, meetingId, StringComparison.Ordinal))
+            {
+                ActiveMeetingId = Store.ListMeetings(limit: 1).FirstOrDefault()?.Id;
+            }
+
+            Broadcast(new { type = "meeting_deleted", meeting_id = meetingId });
+        }
+
+        return deleted;
+    }
+
+    private static bool IsCaptureStatusLive(string? status)
+    {
+        if (string.IsNullOrWhiteSpace(status))
+        {
+            return false;
+        }
+
+        return status.StartsWith("process-loopback", StringComparison.Ordinal) ||
+               status.StartsWith("pipewire", StringComparison.Ordinal) ||
+               status.StartsWith("pulse", StringComparison.Ordinal) ||
+               status.StartsWith("device:", StringComparison.Ordinal) ||
+               status.StartsWith("fallback-device", StringComparison.Ordinal) ||
+               status == "mock-ready";
     }
 
     private void TriggerBackgroundFinalMinutes(string meetingId)
@@ -1159,7 +1240,7 @@ public sealed class MeetingEngine : IDisposable
 
 public sealed record MeetingStartedEvent(
     [property: JsonPropertyName("type")] string Type,
-    [property: JsonPropertyName("meeting")] MeetingRecord Meeting,
+    [property: JsonPropertyName("meeting")] MeetingRecord? Meeting,
     [property: JsonPropertyName("capture")] CaptureStatusInfo Capture,
     [property: JsonPropertyName("adr_count")] int AdrCount,
     [property: JsonPropertyName("previous_meeting")] MeetingRecord? PreviousMeeting = null);

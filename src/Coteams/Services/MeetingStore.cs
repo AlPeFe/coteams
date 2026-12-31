@@ -161,6 +161,17 @@ public sealed class MeetingStore : IDisposable
         }
     }
 
+    public bool DeleteMeeting(string meetingId)
+    {
+        lock (_lock)
+        {
+            using var cmd = _conn.CreateCommand();
+            cmd.CommandText = "DELETE FROM meetings WHERE id = $id;";
+            cmd.Parameters.AddWithValue("$id", meetingId);
+            return cmd.ExecuteNonQuery() > 0;
+        }
+    }
+
     public MeetingRecord? UpdateMeeting(
         string meetingId,
         string? title = null,

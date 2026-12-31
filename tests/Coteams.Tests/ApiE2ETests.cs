@@ -428,6 +428,16 @@ public sealed class ApiE2ETests : IDisposable
             Assert.Equal(meetingCId, doc.RootElement.GetProperty("meeting").GetProperty("id").GetString());
             Assert.Equal("Reunión C (preparada)", doc.RootElement.GetProperty("meeting").GetProperty("title").GetString());
         }
+
+        // 6. Deleting an inactive meeting succeeds; deleting the live recording meeting returns 409 Conflict.
+        var delLive = await client.DeleteAsync($"/api/meetings/{meetingCId}");
+        Assert.Equal(HttpStatusCode.Conflict, delLive.StatusCode);
+
+        var delA = await client.DeleteAsync($"/api/meetings/{meetingAId}");
+        Assert.Equal(HttpStatusCode.OK, delA.StatusCode);
+
+        var checkA = await client.GetAsync($"/api/meetings/{meetingAId}");
+        Assert.Equal(HttpStatusCode.NotFound, checkA.StatusCode);
     }
 
     private static async Task<string> PostSseActionAsync(HttpClient client, string action, string userNote, string meetingId)

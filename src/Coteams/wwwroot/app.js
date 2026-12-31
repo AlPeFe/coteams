@@ -371,7 +371,10 @@
         } else if (unread > 0 && m.id !== state.viewingMeetingId) {
           tag = `<span class="nav-meta-tag">+${unread}</span>`;
         }
-        return `<li><button type="button" class="nav-row ${active}" data-meeting-id="${escapeHtml(m.id)}">${dot}<span class="truncate">${escapeHtml(m.title)}</span>${tag}</button></li>`;
+        const delBtn = isLive
+          ? ""
+          : `<button type="button" class="nav-del-btn" data-delete-meeting-id="${escapeHtml(m.id)}" title="Eliminar reunión" aria-label="Eliminar reunión"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg></button>`;
+        return `<li class="nav-item-wrap"><button type="button" class="nav-row ${active}" data-meeting-id="${escapeHtml(m.id)}">${dot}<span class="truncate">${escapeHtml(m.title)}</span>${tag}</button>${delBtn}</li>`;
       })
       .join("");
   }
@@ -838,6 +841,12 @@
       body: JSON.stringify(payload),
     });
     const data = await res.json();
+    if (data.type === "meeting_start_failed") {
+      updateCaptureUI(data.capture);
+      await refreshMeetingsList();
+      return;
+    }
+
     const meeting = data.meeting;
     state.recordingMeetingId = meeting?.id || null;
     state.recordingMeetingTitle = meeting?.title || "";
@@ -845,7 +854,7 @@
     state.startedAt = Date.now() / 1000;
     if (meeting?.title) setMeetingTitle(meeting.title);
     syncMeetingQueryParam(state.viewingMeetingId);
-    if (!resumeMeetingId) {
+    if (!resumeMeetingId || resumeMeetingId !== meeting?.id) {
       state.segments = [];
       state.insights = [];
       markHistorySeen();
@@ -882,29 +891,38 @@
     await refreshMeetingsList();
   }
 
+  let sessionToggleBusy = false;
+
   async function toggleSession() {
-    if (state.listening) {
-      if (state.recordingMeetingId && state.recordingMeetingId !== state.viewingMeetingId) {
-        // User is viewing another prepared/existing session and wants to move live capture here!
-        await switchToNextSession(state.viewingMeetingId, getMeetingTitle());
+    if (sessionToggleBusy) return;
+    sessionToggleBusy = true;
+    els.btnToggleSession.disabled = true;
+    try {
+      if (state.listening) {
+        if (state.recordingMeetingId && state.recordingMeetingId !== state.viewingMeetingId) {
+          await switchToNextSession(state.viewingMeetingId, getMeetingTitle());
+          return;
+        }
+
+        const res = await fetch("/api/meetings/stop", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mark_completed: false }),
+        });
+        const data = await res.json();
+        state.recordingMeetingId = null;
+        updateCaptureUI(data.capture);
+        await refreshMeetingsList();
         return;
       }
 
-      const res = await fetch("/api/meetings/stop", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mark_completed: false }),
-      });
-      const data = await res.json();
-      state.recordingMeetingId = null;
-      updateCaptureUI(data.capture);
-      await refreshMeetingsList();
-      return;
+      // If viewing an existing empty draft session, record into it instead of duplicating.
+      const resumeId = state.viewingMeetingId && state.segments.length === 0 ? state.viewingMeetingId : null;
+      await startFreshMeeting(resumeId);
+    } finally {
+      sessionToggleBusy = false;
+      els.btnToggleSession.disabled = false;
     }
-
-    // If viewing an existing empty draft session, record into it instead of duplicating.
-    const resumeId = state.viewingMeetingId && state.segments.length === 0 ? state.viewingMeetingId : null;
-    await startFreshMeeting(resumeId);
   }
 
   async function runCopilotAction(action, userNote = "") {
@@ -1046,6 +1064,23 @@
         await refreshMeetingsList();
       } else if (msg.type === "meeting_created") {
         await refreshMeetingsList();
+      } else if (msg.type === "meeting_deleted") {
+        await refreshMeetingsList();
+        if (msgMid && msgMid === state.viewingMeetingId) {
+          if (state.meetings.length > 0) {
+            await loadMeeting(state.meetings[0].id, true);
+          } else {
+            state.viewingMeetingId = null;
+            state.segments = [];
+            state.insights = [];
+            setMeetingTitle("Nueva reunión de Teams");
+            syncMeetingQueryParam(null);
+            renderTranscript(false);
+            renderInsights(false);
+            updateNotesPanels(null);
+            syncSessionControls();
+          }
+        }
       } else if (msg.type === "background_job" && msgMid) {
         if (msg.status === "running") {
           state.backgroundJobs.add(msgMid);
@@ -1233,6 +1268,32 @@
     const adrBtn = e.target.closest("[data-adr-id]");
     if (adrBtn) {
       openAdrViewer(adrBtn.dataset.adrId);
+      return;
+    }
+
+    const delBtn = e.target.closest("[data-delete-meeting-id]");
+    if (delBtn) {
+      e.stopPropagation();
+      const targetId = delBtn.dataset.deleteMeetingId;
+      const res = await fetch(`/api/meetings/${encodeURIComponent(targetId)}`, { method: "DELETE" });
+      if (res.ok) {
+        await refreshMeetingsList();
+        if (targetId === state.viewingMeetingId) {
+          if (state.meetings.length > 0) {
+            await loadMeeting(state.meetings[0].id, true);
+          } else {
+            state.viewingMeetingId = null;
+            state.segments = [];
+            state.insights = [];
+            setMeetingTitle("Nueva reunión de Teams");
+            syncMeetingQueryParam(null);
+            renderTranscript(false);
+            renderInsights(false);
+            updateNotesPanels(null);
+            syncSessionControls();
+          }
+        }
+      }
       return;
     }
 

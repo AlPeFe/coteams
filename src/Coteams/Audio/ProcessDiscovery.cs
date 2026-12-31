@@ -50,6 +50,8 @@ public sealed partial class ProcessDiscovery : IAudioSourceDiscovery
         "google-chrome",
         "firefox",
         "firefox-esr",
+        "zen",
+        "zen-bin",
         "brave",
         "brave-browser",
         "vivaldi",
@@ -57,13 +59,36 @@ public sealed partial class ProcessDiscovery : IAudioSourceDiscovery
         "opera",
     };
 
-    private static readonly string[] TeamsPwaCmdlineMarkers =
+    private static readonly string[] BuiltinTeamsPwaCmdlineMarkers =
     [
         "teams.microsoft.com",
         "teams.cloud.microsoft",
         "teams.live.com",
-        "cifhbcnohmdccbgoicgdjpfamggdegmo", // Official Microsoft Teams Edge/Chrome PWA App ID
+        "cifhbcnohmdccbgoicgdjpfamggdegmo", // Official Microsoft Teams (teams.microsoft.com) Edge/Chrome PWA App ID
+        "ompifgpmddkgmclendfeacglnodjjndh", // Official Microsoft Teams v2 (teams.cloud.microsoft) Chromium/Edge PWA App ID
     ];
+
+    private static readonly Lazy<(IReadOnlyList<string> AppIds, IReadOnlySet<string> BrowserNames)> DynamicLinuxTeamsPwaInfo =
+        new(DiscoverInstalledLinuxTeamsPwaInfo);
+
+    private static readonly string[] EntertainmentStreamMarkers =
+    [
+        "youtube",
+        "spotify",
+        "twitch",
+        "netflix",
+        "soundcloud",
+        "vimeo",
+        "disney+",
+        "prime video",
+        "music",
+    ];
+
+    [GeneratedRegex(@"--app-id=([a-z0-9]+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex DesktopAppIdRegex();
+
+    [GeneratedRegex(@"^Exec\s*=\s*""?([^""\s]+)""?", RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.CultureInvariant)]
+    private static partial Regex DesktopExecRegex();
 
     [GeneratedRegex(@"(?<ch>\d+)ch\s+(?<rate>\d+)Hz", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex PulseSampleSpecRegex();
@@ -115,11 +140,22 @@ public sealed partial class ProcessDiscovery : IAudioSourceDiscovery
 
         if (!string.IsNullOrWhiteSpace(proc.Cmdline))
         {
-            foreach (var marker in TeamsPwaCmdlineMarkers)
+            foreach (var marker in BuiltinTeamsPwaCmdlineMarkers)
             {
                 if (proc.Cmdline.Contains(marker, StringComparison.OrdinalIgnoreCase))
                 {
                     return true;
+                }
+            }
+
+            if (OperatingSystem.IsLinux())
+            {
+                foreach (var appId in DynamicLinuxTeamsPwaInfo.Value.AppIds)
+                {
+                    if (proc.Cmdline.Contains(appId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
                 }
             }
 
@@ -180,6 +216,8 @@ public sealed partial class ProcessDiscovery : IAudioSourceDiscovery
 
         // On Linux, also detect active PipeWire/PulseAudio streams mentioning Teams (even in a normal tab).
         var audioStreamRootPids = new Dictionary<int, string>();
+        var entertainmentOnlyRootPids = new HashSet<int>();
+        var nonEntertainmentAudioRootPids = new HashSet<int>();
         if (activeStreams is not null)
         {
             foreach (var stream in activeStreams)
@@ -190,6 +228,7 @@ public sealed partial class ProcessDiscovery : IAudioSourceDiscovery
                 }
 
                 var isTeamsAudio = IsTeamsStream(stream);
+                var isEntertainment = IsEntertainmentStream(stream);
                 var targetPid = byPid.TryGetValue(stream.Pid, out var p)
                     ? ResolveBrowserFamilyRootPid(p, byPid)
                     : stream.Pid;
@@ -197,12 +236,24 @@ public sealed partial class ProcessDiscovery : IAudioSourceDiscovery
                 if (isTeamsAudio)
                 {
                     pwaRootPids.TryAdd(targetPid, $"Teams PWA audio · {stream.MediaName}");
+                    nonEntertainmentAudioRootPids.Add(targetPid);
                 }
                 else
                 {
+                    if (isEntertainment)
+                    {
+                        entertainmentOnlyRootPids.Add(targetPid);
+                    }
+                    else
+                    {
+                        nonEntertainmentAudioRootPids.Add(targetPid);
+                    }
+
                     audioStreamRootPids.TryAdd(targetPid, $"Audio activo · {stream.AppName}");
                 }
             }
+
+            entertainmentOnlyRootPids.ExceptWith(nonEntertainmentAudioRootPids);
         }
 
         // Group by normalized name to identify root parent processes for each executable family.
@@ -210,7 +261,11 @@ public sealed partial class ProcessDiscovery : IAudioSourceDiscovery
             .GroupBy(p => NormalizeProcName(p.Name), StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => g.Select(x => x.Pid).ToHashSet(), StringComparer.OrdinalIgnoreCase);
 
-        var candidates = new List<(ProcessCandidate Candidate, int Priority, bool IsRoot)>();
+        var installedPwaBrowsers = OperatingSystem.IsLinux()
+            ? DynamicLinuxTeamsPwaInfo.Value.BrowserNames
+            : (IReadOnlySet<string>)new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        var candidates = new List<(ProcessCandidate Candidate, int Priority, bool IsRoot, bool IsInstalledPwaBrowser, bool IsEntertainmentOnly)>();
         var emittedPids = new HashSet<int>();
 
         foreach (var proc in list)
@@ -231,11 +286,19 @@ public sealed partial class ProcessDiscovery : IAudioSourceDiscovery
                 continue;
             }
 
+            // Skip Chromium/Electron internal helper processes (--type=zygote, renderer, gpu-process, utility)
+            // unless they directly own an active audio stream or Teams PWA marker.
+            var hasActiveAudio = audioStreamRootPids.ContainsKey(proc.Pid);
+            if (isBrowser && IsBrowserSubprocessCmdline(proc.Cmdline) && !isTeamsPwa && !hasActiveAudio)
+            {
+                continue;
+            }
+
             var sameNamePids = matchingByName.TryGetValue(normName, out var pids) ? pids : null;
             var isRoot = sameNamePids is null || !sameNamePids.Contains(proc.ParentPid);
 
-            // Skip browser child/renderer spam unless this exact PID was identified as a Teams PWA root or preferred.
-            if (isBrowser && !isRoot && !isTeamsPwa && !isPreferred)
+            // Skip browser child/renderer spam unless this exact PID was identified as a Teams PWA root, active audio owner, or preferred.
+            if (isBrowser && !isRoot && !isTeamsPwa && !hasActiveAudio && !isPreferred)
             {
                 continue;
             }
@@ -244,6 +307,9 @@ public sealed partial class ProcessDiscovery : IAudioSourceDiscovery
             {
                 continue;
             }
+
+            var isInstalledPwaBrowser = isBrowser && installedPwaBrowsers.Contains(normName);
+            var isEntertainmentOnly = entertainmentOnlyRootPids.Contains(proc.Pid);
 
             string category;
             string displayName = proc.Name;
@@ -277,7 +343,9 @@ public sealed partial class ProcessDiscovery : IAudioSourceDiscovery
             if (isPreferred) priority += 120;
             if (category == "teams") priority += 70;
             if (category == "teams_pwa") priority += 65;
-            if (audioStreamRootPids.ContainsKey(proc.Pid)) priority += 25;
+            if (isInstalledPwaBrowser) priority += 35;
+            if (hasActiveAudio && !isEntertainmentOnly) priority += 25;
+            else if (hasActiveAudio) priority += 5;
             if (isRoot) priority += 20;
 
             candidates.Add((
@@ -288,7 +356,9 @@ public sealed partial class ProcessDiscovery : IAudioSourceDiscovery
                     CmdlineHint: hint,
                     IsRecommended: false),
                 priority,
-                isRoot));
+                isRoot,
+                isInstalledPwaBrowser,
+                isEntertainmentOnly));
         }
 
         var ordered = candidates
@@ -310,6 +380,35 @@ public sealed partial class ProcessDiscovery : IAudioSourceDiscovery
             results.Add(markRecommended
                 ? item.Candidate with { IsRecommended = true }
                 : item.Candidate);
+        }
+
+        // If no dedicated native Teams or explicit Teams PWA cmdline was detected (e.g. Chromium reused
+        // a shared browser process for the Teams PWA window on Linux), recommend the browser that hosts
+        // an installed Teams PWA or has non-entertainment active audio.
+        if (!recommendedMarked)
+        {
+            var idx = ordered.FindIndex(x =>
+                x.Candidate.Category == "browser" &&
+                x.IsInstalledPwaBrowser &&
+                !x.IsEntertainmentOnly);
+
+            if (idx < 0)
+            {
+                idx = ordered.FindIndex(x =>
+                    x.Candidate.Category == "browser" &&
+                    x.Candidate.CmdlineHint.StartsWith("Audio activo", StringComparison.Ordinal) &&
+                    !x.IsEntertainmentOnly);
+            }
+
+            if (idx >= 0)
+            {
+                results[idx] = results[idx] with
+                {
+                    Category = "teams_pwa",
+                    Name = $"Teams PWA ({results[idx].Name})",
+                    IsRecommended = true,
+                };
+            }
         }
 
         return results;
@@ -371,11 +470,13 @@ public sealed partial class ProcessDiscovery : IAudioSourceDiscovery
 
         if (matches.Count == 0)
         {
-            // Graceful fallback: if configured default like "ms-teams.exe" isn't running, check for Teams PWA!
+            // Graceful fallback: if configured default like "ms-teams.exe" or "teams-for-linux" isn't running,
+            // fall back cleanly to Teams PWA or a browser with active call audio.
             if (TeamsProcessNames.Contains(normTarget))
             {
-                var pwaFallback = SelectCandidates(list, selfPid, preferredName: string.Empty, activeStreams)
-                    .FirstOrDefault(c => c.Category == "teams_pwa");
+                var fallbackCandidates = SelectCandidates(list, selfPid, preferredName: string.Empty, activeStreams);
+                var pwaFallback = fallbackCandidates.FirstOrDefault(c => c.Category == "teams_pwa")
+                                  ?? fallbackCandidates.FirstOrDefault(c => c.IsRecommended);
                 if (pwaFallback is not null)
                 {
                     return pwaFallback.Pid;
@@ -415,13 +516,110 @@ public sealed partial class ProcessDiscovery : IAudioSourceDiscovery
             return true;
         }
 
-        if (!string.IsNullOrWhiteSpace(proc.Cmdline) &&
-            proc.Cmdline.Contains("coteams", StringComparison.OrdinalIgnoreCase))
+        if (!string.IsNullOrWhiteSpace(proc.Cmdline))
         {
-            return true;
+            if (proc.Cmdline.Contains("coteams", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
         }
 
         return false;
+    }
+
+    private static bool IsBrowserSubprocessCmdline(string? cmdline)
+    {
+        if (string.IsNullOrWhiteSpace(cmdline))
+        {
+            return false;
+        }
+
+        return cmdline.Contains("--type=zygote", StringComparison.OrdinalIgnoreCase) ||
+               cmdline.Contains("--type=renderer", StringComparison.OrdinalIgnoreCase) ||
+               cmdline.Contains("--type=gpu-process", StringComparison.OrdinalIgnoreCase) ||
+               cmdline.Contains("--type=utility", StringComparison.OrdinalIgnoreCase) ||
+               cmdline.Contains("--type=crashpad-handler", StringComparison.OrdinalIgnoreCase) ||
+               cmdline.Contains("--type=broker", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsEntertainmentStream(PulseSinkInput stream)
+    {
+        foreach (var marker in EntertainmentStreamMarkers)
+        {
+            if (stream.MediaName.Contains(marker, StringComparison.OrdinalIgnoreCase) ||
+                stream.AppName.Contains(marker, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static (IReadOnlyList<string> AppIds, IReadOnlySet<string> BrowserNames) DiscoverInstalledLinuxTeamsPwaInfo()
+    {
+        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var browsers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!OperatingSystem.IsLinux())
+        {
+            return ([], browsers);
+        }
+
+        try
+        {
+            var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            var appsDir = Path.Combine(home, ".local", "share", "applications");
+            if (!Directory.Exists(appsDir))
+            {
+                return ([], browsers);
+            }
+
+            foreach (var file in Directory.EnumerateFiles(appsDir, "*.desktop"))
+            {
+                string content;
+                try { content = File.ReadAllText(file); } catch { continue; }
+                if (!content.Contains("Teams", StringComparison.OrdinalIgnoreCase) &&
+                    !content.Contains("msteams", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                // Skip Coteams' own .desktop file
+                if (content.Contains("coteams", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var hasAppId = false;
+                foreach (Match m in DesktopAppIdRegex().Matches(content))
+                {
+                    var id = m.Groups[1].Value;
+                    if (id.Length >= 16)
+                    {
+                        ids.Add(id);
+                        hasAppId = true;
+                    }
+                }
+
+                if (hasAppId)
+                {
+                    var execMatch = DesktopExecRegex().Match(content);
+                    if (execMatch.Success)
+                    {
+                        var normBrowser = NormalizeProcName(execMatch.Groups[1].Value);
+                        if (BrowserProcessNames.Contains(normBrowser))
+                        {
+                            browsers.Add(normBrowser);
+                        }
+                    }
+                }
+            }
+        }
+        catch
+        {
+            // Non-fatal.
+        }
+
+        return ([.. ids], browsers);
     }
 
     public static string NormalizeProcName(string? name)

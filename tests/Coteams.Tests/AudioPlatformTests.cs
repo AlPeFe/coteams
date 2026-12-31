@@ -111,6 +111,17 @@ public sealed class AudioPlatformTests
         // Even if configured as "ms-teams.exe", falls back cleanly to Teams PWA when desktop app isn't running.
         Assert.Equal(6100, ProcessDiscovery.SelectRootTargetPid(windowsSnapshots, "ms-teams.exe", selfPid));
         Assert.Equal(6100, ProcessDiscovery.SelectRootTargetPid(windowsSnapshots, "auto", selfPid));
+
+        // Linux Chromium Teams v2 PWA (teams.cloud.microsoft app-id ompifgpmddkgmclendfeacglnodjjndh) + self UI exclusion
+        var linuxV2Snapshots = new List<ProcessSnapshot>
+        {
+            new(Pid: 9100, ParentPid: 1, Name: "chromium", Cmdline: "chromium --user-data-dir=/home/user/.cache/coteams-ui --app=http://127.0.0.1:8765"),
+            new(Pid: 9200, ParentPid: 1, Name: "chromium", Cmdline: "chromium --profile-directory=Default --app-id=ompifgpmddkgmclendfeacglnodjjndh"),
+        };
+        Assert.True(ProcessDiscovery.IsSelfProcess(linuxV2Snapshots[0], selfPid));
+        Assert.True(ProcessDiscovery.IsTeamsPwaProcess(linuxV2Snapshots[1]));
+        Assert.Equal(9200, ProcessDiscovery.SelectRootTargetPid(linuxV2Snapshots, "teams-for-linux", selfPid));
+        Assert.Equal(9200, ProcessDiscovery.SelectRootTargetPid(linuxV2Snapshots, "auto", selfPid));
     }
 
     [Fact]

@@ -462,6 +462,45 @@ body {
   font-weight: 500;
 }
 
+.nav-item-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.nav-item-wrap .nav-row {
+  padding-right: 26px;
+}
+
+.nav-del-btn {
+  position: absolute;
+  right: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ink-muted);
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity 110ms ease, background-color 110ms ease, color 110ms ease;
+}
+
+.nav-item-wrap:hover .nav-del-btn,
+.nav-del-btn:focus-visible {
+  opacity: 0.85;
+}
+
+.nav-del-btn:hover {
+  opacity: 1;
+  background: var(--hover);
+  color: var(--live-red);
+}
+
 .nav-adr-num {
   font-family: var(--font-mono);
   font-size: 11px;
