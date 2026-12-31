@@ -301,7 +301,12 @@
       (isViewingLive ? "status-live" : status.includes("unavailable") ? "status-warn" : "status-idle");
 
     if (isViewingLive) {
-      els.captureText.textContent = status === "mock-ready" ? "Simulador activo" : "Escuchando Teams";
+      els.captureText.textContent =
+        status === "mock-ready"
+          ? "Simulador activo"
+          : status.startsWith("fallback-device:")
+            ? "Escuchando monitor de audio"
+            : "Escuchando Teams";
       if (!state.startedAt) state.startedAt = Date.now() / 1000;
     } else if (isLive) {
       els.captureText.textContent = "Consultando sesión";
@@ -864,6 +869,9 @@
       updateNotesPanels(meeting);
     }
     updateCaptureUI(data.capture);
+    if (state.listening) {
+      setInspectorOpen(true);
+    }
     await refreshMeetingsList();
   }
 
@@ -888,6 +896,9 @@
       await loadMeeting(meeting.id, true);
     }
     updateCaptureUI(data.capture);
+    if (state.listening) {
+      setInspectorOpen(true);
+    }
     await refreshMeetingsList();
   }
 

@@ -208,4 +208,47 @@ public sealed class SttAndLlmClientTests
         var cohereQ8 = LocalModelInstaller.ResolveModelSpec("q8_0");
         Assert.Equal("cohere-q8_0", cohereQ8.Id);
     }
+
+    [Fact]
+    public async Task LlmClient_AutoRetriesWithoutTemperature_OnReasoningModel400Error()
+    {
+        var seenBodies = new List<string>();
+        using var handler = new MockHttpHandler(async (req, ct) =>
+        {
+            var body = await req.Content!.ReadAsStringAsync(ct);
+            seenBodies.Add(body);
+            if (body.Contains("\"temperature\"", StringComparison.Ordinal))
+            {
+                return new HttpResponseMessage(HttpStatusCode.BadRequest)
+                {
+                    Content = new StringContent(
+                        """{"object":"error","message":"temperature is controlled by reasoning_effort for this model; omit it or use 1.0.","code":"3051"}""",
+                        Encoding.UTF8,
+                        "application/json"),
+                };
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    """{"choices":[{"message":{"content":"Respuesta OK sin temperature"}}]}""",
+                    Encoding.UTF8,
+                    "application/json"),
+            };
+        });
+
+        using var llm = new LlmClient("https://api.example.test/v1", "sk-test", "custom-reasoning-xyz", temperature: 0.25, handler: handler);
+        var reply = await llm.CompleteAsync([new ChatMessage("user", "hola")]);
+
+        Assert.Equal("Respuesta OK sin temperature", reply);
+        Assert.Equal(2, seenBodies.Count);
+        Assert.Contains("\"temperature\"", seenBodies[0]);
+        Assert.DoesNotContain("\"temperature\"", seenBodies[1]);
+
+        // Second call uses cached model capability and omits temperature immediately on first attempt.
+        var reply2 = await llm.CompleteAsync([new ChatMessage("user", "otra")]);
+        Assert.Equal("Respuesta OK sin temperature", reply2);
+        Assert.Equal(3, seenBodies.Count);
+        Assert.DoesNotContain("\"temperature\"", seenBodies[2]);
+    }
 }

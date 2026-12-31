@@ -145,23 +145,24 @@ public sealed class LinuxPipeWireCapture : IDisposable
             ?? allStreams.FirstOrDefault(s => treePids.Contains(s.Pid))
             ?? allStreams.FirstOrDefault(ProcessDiscovery.IsTeamsStream);
 
-        // Strategy 1: pw-record targeting the PipeWire object serial of the Teams stream.
+        // Strategy 1: pw-record --raw targeting the PipeWire object serial of the Teams Stream/Output/Audio node.
+        // IMPORTANT: Do NOT pass stream.capture.sink=true for a client playback stream (Stream/Output/Audio);
+        // omitting it links directly to Chromium:output_FL/FR, and --raw outputs pure s16le PCM (no .snd AU header!).
         if (hasPwRecord && matchedStream is not null && !string.IsNullOrWhiteSpace(matchedStream.PipeWireNodeSerial))
         {
             var args = new[]
             {
+                "--raw",
                 "--rate=16000",
                 "--channels=1",
                 "--format=s16",
-                "-P",
-                "{ stream.capture.sink=true }",
                 $"--target={matchedStream.PipeWireNodeSerial}",
                 "-",
             };
 
-            if (TrySpawnReader("pw-record", args, stripOptionalWavHeader: true))
+            if (TrySpawnReader("pw-record", args, stripOptionalWavHeader: false))
             {
-                ActiveBackend = $"pipewire:pid={targetPid}";
+                ActiveBackend = $"pipewire:pid={targetPid}:serial={matchedStream.PipeWireNodeSerial}";
                 return ActiveBackend;
             }
         }
@@ -185,23 +186,22 @@ public sealed class LinuxPipeWireCapture : IDisposable
             }
         }
 
-        // Strategy 3: pw-record targeting process PID directly (works on newer PipeWire targets).
-        if (hasPwRecord)
+        // Strategy 3: pw-record --raw targeting the app/node name (e.g. Chromium) if stream serial wasn't found yet.
+        if (hasPwRecord && matchedStream is not null && !string.IsNullOrWhiteSpace(matchedStream.AppName))
         {
             var args = new[]
             {
+                "--raw",
                 "--rate=16000",
                 "--channels=1",
                 "--format=s16",
-                "-P",
-                "{ stream.capture.sink=true }",
-                $"--target={targetPid}",
+                $"--target={matchedStream.AppName}",
                 "-",
             };
 
-            if (TrySpawnReader("pw-record", args, stripOptionalWavHeader: true))
+            if (TrySpawnReader("pw-record", args, stripOptionalWavHeader: false))
             {
-                ActiveBackend = $"pipewire:pid={targetPid}";
+                ActiveBackend = $"pipewire:pid={targetPid}:node={matchedStream.AppName}";
                 return ActiveBackend;
             }
         }
@@ -235,14 +235,17 @@ public sealed class LinuxPipeWireCapture : IDisposable
             {
                 var args = new[]
                 {
+                    "--raw",
                     "--rate=16000",
                     "--channels=1",
                     "--format=s16",
+                    "-P",
+                    "{ stream.capture.sink=true }",
                     $"--target={monitor}",
                     "-",
                 };
 
-                if (TrySpawnReader("pw-record", args, stripOptionalWavHeader: true))
+                if (TrySpawnReader("pw-record", args, stripOptionalWavHeader: false))
                 {
                     ActiveBackend = $"fallback-device:{monitor}";
                     return ActiveBackend;
@@ -324,6 +327,7 @@ public sealed class LinuxPipeWireCapture : IDisposable
         {
             var args = new List<string>
             {
+                "--raw",
                 "--rate=16000",
                 "--channels=1",
                 "--format=s16",
@@ -336,7 +340,7 @@ public sealed class LinuxPipeWireCapture : IDisposable
 
             args.Add("-");
 
-            if (TrySpawnReader("pw-record", args, stripOptionalWavHeader: true))
+            if (TrySpawnReader("pw-record", args, stripOptionalWavHeader: false))
             {
                 ActiveBackend = string.IsNullOrEmpty(target) ? "pipewire:default" : $"pipewire:{target}";
                 return ActiveBackend;

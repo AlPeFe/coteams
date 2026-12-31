@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Net;
 using System.Net.Http.Headers;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -8,10 +10,14 @@ namespace Coteams.Services;
 
 /// <summary>
 /// OpenAI-compatible Chat Completions HTTP client supporting both non-streaming
-/// responses and real Server-Sent Events (SSE) token streaming.
+/// responses and real Server-Sent Events (SSE) token streaming, with automatic
+/// compatibility fallback for reasoning models that reject custom temperature or max_tokens.
 /// </summary>
 public sealed class LlmClient : ILlmClient
 {
+    private static readonly ConcurrentDictionary<string, byte> OmitTemperatureModels = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ConcurrentDictionary<string, byte> UseMaxCompletionTokensModels = new(StringComparer.OrdinalIgnoreCase);
+
     private readonly HttpClient _http;
     private readonly bool _ownsClient;
 
@@ -84,17 +90,8 @@ public sealed class LlmClient : ILlmClient
         int? maxTokens = null,
         CancellationToken cancellationToken = default)
     {
-        using var req = BuildRequest(messages, model, temperature, maxTokens, stream: false);
-        using var resp = await _http.SendAsync(req, cancellationToken);
-
-        if (!resp.IsSuccessStatusCode)
-        {
-            var errBody = await ReadTruncatedAsync(resp.Content, cancellationToken);
-            throw new HttpRequestException(
-                $"LLM HTTP {(int)resp.StatusCode}: {errBody}",
-                inner: null,
-                statusCode: resp.StatusCode);
-        }
+        var effectiveModel = string.IsNullOrWhiteSpace(model) ? Model : model;
+        using var resp = await SendWithCompatRetryAsync(messages, effectiveModel, temperature, maxTokens, stream: false, cancellationToken);
 
         var body = await resp.Content.ReadAsStringAsync(cancellationToken);
         using var doc = JsonDocument.Parse(body);
@@ -123,17 +120,8 @@ public sealed class LlmClient : ILlmClient
         int? maxTokens = null,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
-        using var req = BuildRequest(messages, model, temperature, maxTokens, stream: true);
-        using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-
-        if (!resp.IsSuccessStatusCode)
-        {
-            var errBody = await ReadTruncatedAsync(resp.Content, cancellationToken);
-            throw new HttpRequestException(
-                $"LLM HTTP {(int)resp.StatusCode}: {errBody}",
-                inner: null,
-                statusCode: resp.StatusCode);
-        }
+        var effectiveModel = string.IsNullOrWhiteSpace(model) ? Model : model;
+        using var resp = await SendWithCompatRetryAsync(messages, effectiveModel, temperature, maxTokens, stream: true, cancellationToken);
 
         await using var stream = await resp.Content.ReadAsStreamAsync(cancellationToken);
         using var reader = new StreamReader(stream, Encoding.UTF8);
@@ -194,21 +182,110 @@ public sealed class LlmClient : ILlmClient
             : $"{trimmed}/chat/completions";
     }
 
-    private HttpRequestMessage BuildRequest(
+    private async Task<HttpResponseMessage> SendWithCompatRetryAsync(
         IReadOnlyList<ChatMessage> messages,
-        string? model,
+        string effectiveModel,
         double? temperature,
         int? maxTokens,
-        bool stream)
+        bool stream,
+        CancellationToken cancellationToken)
     {
-        var payload = new
+        var cacheKey = $"{BaseUrl}|{effectiveModel}";
+        var omitTemp = OmitTemperatureModels.ContainsKey(cacheKey) || IsLikelyReasoningModel(effectiveModel);
+        var useMaxCompletion = UseMaxCompletionTokensModels.ContainsKey(cacheKey);
+        var completionOpt = stream ? HttpCompletionOption.ResponseHeadersRead : HttpCompletionOption.ResponseContentRead;
+
+        for (var attempt = 0; attempt < 3; attempt++)
         {
-            model = string.IsNullOrWhiteSpace(model) ? Model : model,
-            messages,
-            temperature = temperature ?? Temperature,
-            max_tokens = maxTokens ?? MaxTokens,
-            stream,
+            using var req = BuildRequest(messages, effectiveModel, temperature, maxTokens, stream, omitTemp, useMaxCompletion);
+            var resp = await _http.SendAsync(req, completionOpt, cancellationToken);
+            if (resp.IsSuccessStatusCode)
+            {
+                return resp;
+            }
+
+            var errBody = await ReadTruncatedAsync(resp.Content, cancellationToken);
+            var statusCode = resp.StatusCode;
+            resp.Dispose();
+
+            if (statusCode == HttpStatusCode.BadRequest && attempt < 2)
+            {
+                var changed = false;
+                if (!omitTemp &&
+                    (errBody.Contains("temperature", StringComparison.OrdinalIgnoreCase) ||
+                     errBody.Contains("reasoning_effort", StringComparison.OrdinalIgnoreCase)))
+                {
+                    omitTemp = true;
+                    OmitTemperatureModels.TryAdd(cacheKey, 1);
+                    changed = true;
+                }
+
+                if (!useMaxCompletion &&
+                    errBody.Contains("max_completion_tokens", StringComparison.OrdinalIgnoreCase))
+                {
+                    useMaxCompletion = true;
+                    UseMaxCompletionTokensModels.TryAdd(cacheKey, 1);
+                    changed = true;
+                }
+
+                if (changed)
+                {
+                    continue;
+                }
+            }
+
+            throw new HttpRequestException(
+                $"LLM HTTP {(int)statusCode}: {errBody}",
+                inner: null,
+                statusCode: statusCode);
+        }
+
+        throw new InvalidOperationException("Unreachable LLM retry state.");
+    }
+
+    private static bool IsLikelyReasoningModel(string model)
+    {
+        var m = (model ?? "").Trim().ToLowerInvariant();
+        return m.Contains("magistral", StringComparison.Ordinal) ||
+               m.Contains("mistral-5", StringComparison.Ordinal) ||
+               m.Contains("deepseek-reasoner", StringComparison.Ordinal) ||
+               m.Contains("thinking", StringComparison.Ordinal) ||
+               m.StartsWith("o1", StringComparison.Ordinal) ||
+               m.StartsWith("o3", StringComparison.Ordinal) ||
+               m.StartsWith("o4", StringComparison.Ordinal) ||
+               m.StartsWith("gpt-5", StringComparison.Ordinal);
+    }
+
+    private HttpRequestMessage BuildRequest(
+        IReadOnlyList<ChatMessage> messages,
+        string effectiveModel,
+        double? temperature,
+        int? maxTokens,
+        bool stream,
+        bool omitTemperature,
+        bool useMaxCompletionTokens)
+    {
+        var payload = new Dictionary<string, object>
+        {
+            ["model"] = effectiveModel,
+            ["messages"] = messages,
+            ["stream"] = stream,
         };
+
+        if (!omitTemperature)
+        {
+            payload["temperature"] = temperature ?? Temperature;
+        }
+
+        var tokenLimit = maxTokens ?? MaxTokens;
+        if (useMaxCompletionTokens)
+        {
+            payload["max_completion_tokens"] = tokenLimit;
+        }
+        else
+        {
+            payload["max_tokens"] = tokenLimit;
+        }
 
         var json = JsonSerializer.Serialize(payload);
         var req = new HttpRequestMessage(HttpMethod.Post, GetEndpoint())
